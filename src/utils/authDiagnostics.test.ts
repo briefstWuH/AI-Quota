@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_SHARED_APP_URL,
   extractAuthErrorCode,
   formatAuthErrorDe,
   isAndroidWebViewHost,
+  resolveAuthorizedAppUrl,
+  shouldRegisterServiceWorker,
 } from './authDiagnostics';
 
 test('extractAuthErrorCode reads Firebase error code property or message fallback', () => {
@@ -30,14 +33,36 @@ test('formatAuthErrorDe returns exact domain error for auth/unauthorized-domain'
 test('isAndroidWebViewHost and formatAuthErrorDe detect Android WebView asset origin', () => {
   assert.equal(isAndroidWebViewHost('appassets.androidplatform.net'), true);
   assert.equal(isAndroidWebViewHost('ais-dev-example.run.app'), false);
+  assert.equal(shouldRegisterServiceWorker('appassets.androidplatform.net'), false);
+  assert.equal(shouldRegisterServiceWorker('ais-pre-example.run.app'), true);
 
-  const formatted = formatAuthErrorDe(
+  const formattedUnauthorized = formatAuthErrorDe(
     { code: 'auth/unauthorized-domain', message: 'Domain not authorized' },
     { hostname: 'appassets.androidplatform.net', isInIframe: false },
   );
-  assert.equal(formatted.suggestExternalBrowser, true);
-  assert.match(formatted.userMessage, /Android-App-WebView/);
-  assert.match(formatted.hint, /Chrome/);
+  assert.equal(formattedUnauthorized.suggestExternalBrowser, true);
+  assert.match(formattedUnauthorized.userMessage, /Android-App-WebView/);
+  assert.match(formattedUnauthorized.hint, /Chrome/);
+
+  const formattedNetwork = formatAuthErrorDe(
+    { code: 'auth/network-request-failed', message: 'Network failed' },
+    { hostname: 'appassets.androidplatform.net', isInIframe: false },
+  );
+  assert.equal(formattedNetwork.suggestExternalBrowser, true);
+  assert.match(formattedNetwork.userMessage, /auth\/network-request-failed/);
+});
+
+test('resolveAuthorizedAppUrl converts dev URL to shared pre URL and provides fallback', () => {
+  assert.equal(resolveAuthorizedAppUrl(''), DEFAULT_SHARED_APP_URL);
+  assert.equal(resolveAuthorizedAppUrl(undefined), DEFAULT_SHARED_APP_URL);
+  assert.equal(
+    resolveAuthorizedAppUrl('https://ais-dev-abc123.europe-west2.run.app'),
+    'https://ais-pre-abc123.europe-west2.run.app',
+  );
+  assert.equal(
+    resolveAuthorizedAppUrl('https://ais-pre-abc123.europe-west2.run.app'),
+    'https://ais-pre-abc123.europe-west2.run.app',
+  );
 });
 
 test('formatAuthErrorDe suggests opening a new tab when popup fails inside an iframe', () => {

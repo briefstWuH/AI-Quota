@@ -19,12 +19,28 @@ export interface FormattedAuthError {
   suggestRedirectFallback: boolean;
 }
 
+export const DEFAULT_SHARED_APP_URL =
+  'https://ais-pre-tixlxpz3gddpevjjm23vlo-576887035019.europe-west2.run.app';
+
 export function isAndroidWebViewHost(hostname: string): boolean {
   const normalized = hostname.trim().toLowerCase();
   return (
     normalized === 'appassets.androidplatform.net' ||
     normalized.endsWith('.androidplatform.net')
   );
+}
+
+export function shouldRegisterServiceWorker(hostname: string): boolean {
+  if (!hostname || hostname.trim().length === 0) return false;
+  return !isAndroidWebViewHost(hostname);
+}
+
+export function resolveAuthorizedAppUrl(rawEnvUrl?: string): string {
+  const trimmed = typeof rawEnvUrl === 'string' ? rawEnvUrl.trim() : '';
+  if (!trimmed) {
+    return DEFAULT_SHARED_APP_URL;
+  }
+  return trimmed.replace('://ais-dev-', '://ais-pre-');
 }
 
 export function extractAuthErrorCode(error: unknown): string {

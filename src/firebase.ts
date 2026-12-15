@@ -3,6 +3,7 @@ import {
   GoogleAuthProvider,
   getAuth,
   getRedirectResult,
+  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   signOut,
@@ -21,6 +22,7 @@ import {
   AuthEnvironmentInfo,
   collectAuthEnvironment,
   extractAuthErrorCode,
+  resolveAuthorizedAppUrl,
 } from './utils/authDiagnostics';
 
 debugLog.installRuntimeHooks();
@@ -32,6 +34,12 @@ export interface AuthErrorSummary {
   message: string;
 }
 
+export interface HandoffAuthResult {
+  idToken: string | null;
+  accessToken: string | null;
+  email: string | null;
+}
+
 export const firebaseRuntimeConfig = {
   projectId: firebaseConfig.projectId,
   firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
@@ -39,11 +47,9 @@ export const firebaseRuntimeConfig = {
   transport: 'experimentalForceLongPolling (memoryLocalCache)',
 } as const;
 
-export const authorizedAppUrl: string =
-  (typeof import.meta !== 'undefined' &&
-    typeof import.meta.env?.VITE_APP_URL === 'string' &&
-    import.meta.env.VITE_APP_URL.trim()) ||
-  '';
+export const authorizedAppUrl: string = resolveAuthorizedAppUrl(
+  typeof import.meta !== 'undefined' ? import.meta.env?.VITE_APP_URL : undefined,
+);
 
 export const authEnvironment: AuthEnvironmentInfo = collectAuthEnvironment();
 
@@ -81,6 +87,7 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 debugLog.log('info', 'auth', 'Auth-Umgebung geprüft', {
   authDomain: firebaseConfig.authDomain,
+  authorizedAppUrl,
   origin: authEnvironment.origin,
   hostname: authEnvironment.hostname,
   isInIframe: authEnvironment.isInIframe,
@@ -113,6 +120,30 @@ const connectionListeners = new Set<(status: FirestoreConnectionStatus) => void>
 
 let lastAuthError: AuthErrorSummary | null = loadPersistedAuthError();
 const authErrorListeners = new Set<(err: AuthErrorSummary | null) => void>();
+
+let pendingHandoffAuth: HandoffAuthResult | null = null;
+const pendingHandoffListeners = new Set<(res: HandoffAuthResult | null) => void>();
+
+function setPendingHandoffAuth(res: HandoffAuthResult | null) {
+  pendingHandoffAuth = res;
+  for (const listener of pendingHandoffListeners) {
+    listener(res);
+  }
+}
+
+export function getPendingHandoffAuth(): HandoffAuthResult | null {
+  return pendingHandoffAuth;
+}
+
+export function subscribePendingHandoffAuth(
+  listener: (res: HandoffAuthResult | null) => void,
+): () => void {
+  pendingHandoffListeners.add(listener);
+  listener(pendingHandoffAuth);
+  return () => {
+    pendingHandoffListeners.delete(listener);
+  };
+}
 
 function setLastAuthError(err: AuthErrorSummary | null) {
   lastAuthError = err;
@@ -247,10 +278,19 @@ export async function checkPendingRedirectSignIn(): Promise<void> {
     const result = await getRedirectResult(auth);
     if (result?.user) {
       setLastAuthError(null);
+      const oauthCred = GoogleAuthProvider.credentialFromResult(result);
+      if (oauthCred && (oauthCred.idToken || oauthCred.accessToken)) {
+        setPendingHandoffAuth({
+          idToken: oauthCred.idToken ?? null,
+          accessToken: oauthCred.accessToken ?? null,
+          email: result.user.email ?? null,
+        });
+      }
       debugLog.log('info', 'auth', 'Google-Weiterleitungsanmeldung abgeschlossen', {
         uid: result.user.uid,
         emailVerified: result.user.emailVerified,
         providerId: result.providerId,
+        hasHandoffTokens: Boolean(oauthCred?.idToken || oauthCred?.accessToken),
       });
     }
   } catch (error) {
@@ -263,6 +303,59 @@ export async function checkPendingRedirectSignIn(): Promise<void> {
       origin: authEnvironment.origin,
       isInIframe: authEnvironment.isInIframe,
     });
+  }
+}
+
+export async function signInWithGoogleForHandoff(): Promise<HandoffAuthResult> {
+  const cred = await signInWithGoogle();
+  const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
+  if (!oauthCred || (!oauthCred.idToken && !oauthCred.accessToken)) {
+    throw new Error('Google hat kein übertragbares Anmelde-Token zurückgegeben.');
+  }
+  const result: HandoffAuthResult = {
+    idToken: oauthCred.idToken ?? null,
+    accessToken: oauthCred.accessToken ?? null,
+    email: cred.user.email ?? null,
+  };
+  setPendingHandoffAuth(result);
+  return result;
+}
+
+export async function signInWithHandoffCredential(payload: {
+  idToken: string | null;
+  accessToken: string | null;
+}) {
+  setLastAuthError(null);
+  debugLog.log('info', 'auth', 'App-Anmeldung per Browser-Login-Code gestartet (signInWithCredential)', {
+    origin: authEnvironment.origin,
+    hostname: authEnvironment.hostname,
+    hasIdToken: Boolean(payload.idToken),
+    hasAccessToken: Boolean(payload.accessToken),
+  });
+  try {
+    const credential = GoogleAuthProvider.credential(
+      payload.idToken ?? null,
+      payload.accessToken ?? null,
+    );
+    const userCred = await signInWithCredential(auth, credential);
+    setLastAuthError(null);
+    debugLog.log('info', 'auth', 'App-Anmeldung per Browser-Login-Code erfolgreich', {
+      uid: userCred.user.uid,
+      emailVerified: userCred.user.emailVerified,
+      providerId: userCred.providerId,
+    });
+    return userCred;
+  } catch (error) {
+    const code = extractAuthErrorCode(error);
+    const message = error instanceof Error ? error.message : String(error);
+    setLastAuthError({ code, message });
+    debugLog.log('error', 'auth', `App-Anmeldung per Login-Code fehlgeschlagen (${code})`, {
+      code,
+      message,
+      origin: authEnvironment.origin,
+      hostname: authEnvironment.hostname,
+    });
+    throw error;
   }
 }
 

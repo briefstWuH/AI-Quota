@@ -1,68 +1,56 @@
 import { useState } from 'react';
-import { Check, Copy, Download, ExternalLink, Share, Smartphone, X } from 'lucide-react';
-import { authEnvironment, authorizedAppUrl } from '../firebase';
+import { Download, LogIn, Share, Smartphone, X } from 'lucide-react';
+import { authEnvironment } from '../firebase';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
-export function PWAInstallButton() {
+interface PWAInstallButtonProps {
+  userSignedIn?: boolean;
+  onOpenBrowserLogin?: () => void;
+}
+
+export function PWAInstallButton({
+  userSignedIn = false,
+  onOpenBrowserLogin,
+}: PWAInstallButtonProps) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
-  const [copiedUrl, setCopiedUrl] = useState(false);
 
   if (isInstalled) {
     return null;
   }
 
-  // Inside Android WebView (appassets.androidplatform.net), guide user into Chrome for full PWA + Google Login
-  if (authEnvironment.isAndroidWebView && authorizedAppUrl) {
-    const handleCopy = async () => {
-      try {
-        await navigator.clipboard.writeText(authorizedAppUrl);
-        setCopiedUrl(true);
-        window.setTimeout(() => setCopiedUrl(false), 2000);
-      } catch {
-        // Ignore clipboard errors in restricted WebViews
-      }
-    };
+  // Inside Android WebView app: keep the app itself here; only jump to browser for Google Login
+  if (authEnvironment.isAndroidWebView) {
+    if (userSignedIn) {
+      return null;
+    }
 
     return (
       <section
-        aria-label="Smartphone-Modus im Browser öffnen"
-        className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3.5"
+        aria-label="Google-Anmeldung per Browser-Absprung"
+        data-testid="webview-chrome-handoff"
+        className="bg-white border border-slate-200 rounded-2xl p-4 sm:px-5 sm:py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
       >
         <div className="flex items-start gap-3 min-w-0">
           <Smartphone className="w-5 h-5 text-blue-700 shrink-0 mt-0.5" aria-hidden="true" />
           <div className="min-w-0">
             <p className="text-sm font-semibold text-slate-950">
-              Als Smartphone-App mit Google-Login nutzen
+              Google-Konto per Browser-Absprung verbinden
             </p>
-            <p className="mt-0.5 text-xs text-slate-600">
-              In dieser Vorschau-WebView blockiert Google die Anmeldung. Öffne die App einmal in Chrome und füge sie dort zum Startbildschirm hinzu.
+            <p className="mt-0.5 text-xs text-slate-600 leading-relaxed">
+              Die App bleibt auf deinem Smartphone — nur der einmalige Google-Login läuft kurz über
+              den Browser.
             </p>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <a
-            href={authorizedAppUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-0 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap"
-          >
-            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>In Chrome öffnen</span>
-          </a>
-          <button
-            type="button"
-            onClick={handleCopy}
-            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-0 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl transition-colors cursor-pointer whitespace-nowrap"
-          >
-            {copiedUrl ? (
-              <Check className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
-            ) : (
-              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-            )}
-            <span>{copiedUrl ? 'Link kopiert' : 'Link kopieren'}</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onOpenBrowserLogin}
+          className="inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-0 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Anmeldung starten</span>
+        </button>
       </section>
     );
   }

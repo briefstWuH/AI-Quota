@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { User, onAuthStateChanged } from 'firebase/auth';
-import { Check, Cloud, CloudOff, Copy, ExternalLink, RotateCcw, WifiOff } from 'lucide-react';
+import { Check, ClipboardPaste, Cloud, CloudOff, Copy, ExternalLink, KeyRound, RotateCcw, WifiOff, X } from 'lucide-react';
 import {
   AuthErrorSummary,
   FirestoreConnectionStatus,
@@ -11,6 +11,7 @@ import {
   getLastAuthError,
   signInWithGoogle,
   signInWithGoogleRedirect,
+  signInWithHandoffCredential,
   signOutUser,
   subscribeConnectionStatus,
   subscribeLastAuthError,
@@ -34,6 +35,11 @@ import {
   updateTrackField,
 } from './utils/quotaLogic';
 import { FormattedAuthError, formatAuthErrorDe } from './utils/authDiagnostics';
+import {
+  buildAppLoginHandoffUrl,
+  decodeHandoffCode,
+  isAuthHandoffMode,
+} from './utils/authHandoff';
 import { DebugEntry, debugLog } from './utils/debugLog';
 import { TopBar } from './components/TopBar';
 import { WarningBanner } from './components/WarningBanner';
@@ -43,6 +49,7 @@ import { ResetScheduleTable } from './components/ResetScheduleTable';
 import { DebugTab } from './components/DebugTab';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { MobileBottomNav, MobileNavSection } from './components/MobileBottomNav';
+import { BrowserLoginHandoffView } from './components/BrowserLoginHandoffView';
 
 type WorkspaceTab = 'quotas' | 'debug';
 
@@ -87,6 +94,15 @@ function loadLocalTracks(): Record<TrackId, QuotaTrack> {
 }
 
 export default function App() {
+  const handoffMode =
+    typeof window !== 'undefined' && isAuthHandoffMode(window.location.search);
+  if (handoffMode) {
+    return <BrowserLoginHandoffView />;
+  }
+  return <QuotaDashboardApp />;
+}
+
+function QuotaDashboardApp() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
@@ -107,6 +123,10 @@ export default function App() {
     useState<FirestoreConnectionStatus>(() => getConnectionStatus());
   const [testingConnection, setTestingConnection] = useState(false);
   const [copiedAppUrl, setCopiedAppUrl] = useState(false);
+  const [showWebViewAuthModal, setShowWebViewAuthModal] = useState(false);
+  const [handoffCodeInput, setHandoffCodeInput] = useState('');
+  const [handoffError, setHandoffError] = useState<string | null>(null);
+  const [handoffBusy, setHandoffBusy] = useState(false);
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
@@ -334,7 +354,8 @@ export default function App() {
     }
   };
 
-  const handleSignIn = async () => {
+  const executeDirectGoogleSignIn = async () => {
+    setShowWebViewAuthModal(false);
     setAuthBusy(true);
     setAuthError(null);
     try {
@@ -346,14 +367,101 @@ export default function App() {
     }
   };
 
-  const handleCopyAppUrl = async () => {
-    if (!authorizedAppUrl) return;
+  const appLoginBrowserUrl = useMemo(
+    () => buildAppLoginHandoffUrl(authorizedAppUrl),
+    [],
+  );
+
+  const handleSignIn = async () => {
+    if (authEnvironment.isAndroidWebView) {
+      debugLog.log(
+        'info',
+        'auth',
+        'Browser-Absprung-Login für Smartphone-App geöffnet',
+        {
+          hostname: authEnvironment.hostname,
+          appLoginBrowserUrl,
+        },
+      );
+      setHandoffError(null);
+      setShowWebViewAuthModal(true);
+      return;
+    }
+    await executeDirectGoogleSignIn();
+  };
+
+  const handleSubmitHandoffCode = async (codeOverride?: string) => {
+    const rawCode = typeof codeOverride === 'string' ? codeOverride : handoffCodeInput;
+    const decoded = decodeHandoffCode(rawCode);
+    if (!decoded.ok) {
+      setHandoffError(decoded.errorMessage);
+      return;
+    }
+
+    setHandoffBusy(true);
+    setHandoffError(null);
+    setAuthError(null);
     try {
-      await navigator.clipboard.writeText(authorizedAppUrl);
-      setCopiedAppUrl(true);
-      window.setTimeout(() => setCopiedAppUrl(false), 2000);
+      await signInWithHandoffCredential({
+        idToken: decoded.payload.idToken,
+        accessToken: decoded.payload.accessToken,
+      });
+      setHandoffCodeInput('');
+      setShowWebViewAuthModal(false);
+    } catch (err) {
+      const formatted = formatAuthErrorDe(err, authEnvironment);
+      setHandoffError(`${formatted.userMessage} ${formatted.hint}`);
+    } finally {
+      setHandoffBusy(false);
+    }
+  };
+
+  const handlePasteAndSignIn = async () => {
+    if (handoffCodeInput.trim().length > 0) {
+      await handleSubmitHandoffCode(handoffCodeInput);
+      return;
+    }
+    try {
+      const clipText = await navigator.clipboard.readText();
+      if (clipText && clipText.trim().length > 0) {
+        setHandoffCodeInput(clipText.trim());
+        await handleSubmitHandoffCode(clipText);
+        return;
+      }
+      setHandoffError(
+        'Die Zwischenablage ist leer. Tippe zuerst auf Schritt 1, melde dich im Browser an und kopiere den Login-Code.',
+      );
     } catch {
-      // Ignore clipboard failures in restricted WebViews
+      setHandoffError(
+        'Automatisches Einfügen blockiert — tippe lang in das Textfeld unten, wähle „Einfügen“ und tippe erneut auf Anmelden.',
+      );
+    }
+  };
+
+  const handleCopyAppUrl = async (targetUrl: string = appLoginBrowserUrl) => {
+    if (!targetUrl) return;
+    try {
+      await navigator.clipboard.writeText(targetUrl);
+      setCopiedAppUrl(true);
+      window.setTimeout(() => setCopiedAppUrl(false), 2500);
+      return;
+    } catch {
+      // Fallback for restricted WebViews
+    }
+    try {
+      const input = document.createElement('textarea');
+      input.value = targetUrl;
+      input.setAttribute('readonly', '');
+      input.style.position = 'fixed';
+      input.style.opacity = '0';
+      document.body.appendChild(input);
+      input.select();
+      document.execCommand('copy');
+      document.body.removeChild(input);
+      setCopiedAppUrl(true);
+      window.setTimeout(() => setCopiedAppUrl(false), 2500);
+    } catch {
+      // Ignore if clipboard is completely blocked
     }
   };
 
@@ -587,8 +695,14 @@ export default function App() {
           </div>
         </section>
 
-        {/* PWA Install / Smartphone Browser Handoff */}
-        <PWAInstallButton />
+        {/* PWA Install / Browser-Absprung Login Banner */}
+        <PWAInstallButton
+          userSignedIn={Boolean(user)}
+          onOpenBrowserLogin={() => {
+            setHandoffError(null);
+            setShowWebViewAuthModal(true);
+          }}
+        />
 
         {/* Auth or Sync Error Notice */}
         {(authError || syncError) && (
@@ -623,7 +737,7 @@ export default function App() {
                   </a>
                   <button
                     type="button"
-                    onClick={handleCopyAppUrl}
+                    onClick={() => void handleCopyAppUrl(appLoginBrowserUrl)}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-red-900 bg-white border border-red-300 hover:bg-red-100/60 rounded-md transition-colors cursor-pointer whitespace-nowrap"
                   >
                     {copiedAppUrl ? (
@@ -837,6 +951,139 @@ export default function App() {
         debugErrorCount={debugErrorCount}
         onSelect={handleMobileNavSelect}
       />
+
+      {/* Android WebView 2-Step Browser-Absprung Login Sheet */}
+      {showWebViewAuthModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="webview-auth-heading"
+          data-testid="webview-auth-sheet"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/55 backdrop-blur-xs p-0 sm:p-4"
+        >
+          <div className="w-full sm:max-w-md max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-white p-5 sm:p-6 pb-8 sm:pb-6 shadow-xl border border-slate-200 space-y-4">
+            <div className="w-10 h-1.5 bg-slate-200 rounded-full mx-auto sm:hidden" aria-hidden="true" />
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <KeyRound className="w-5 h-5 text-blue-700 shrink-0" aria-hidden="true" />
+                <h3 id="webview-auth-heading" className="text-base font-bold text-slate-950">
+                  Google-Login per Browser-Absprung
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowWebViewAuthModal(false)}
+                aria-label="Anmelde-Dialog schließen"
+                className="min-w-[44px] min-h-[44px] -mt-2 -mr-2 inline-flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              Deine App bleibt komplett hier auf dem Smartphone — nur die einmalige
+              Google-Anmeldung springt kurz in den Browser und gibt dir einen Login-Code zurück.
+              Danach bleibst du hier dauerhaft angemeldet.
+            </p>
+
+            {/* Step 1: Jump out to browser for Google Auth */}
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+              <p className="text-xs font-bold text-slate-900">
+                Schritt 1 · Kurz im Browser anmelden
+              </p>
+              <div className="flex items-center gap-2">
+                <a
+                  href={appLoginBrowserUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex-1 inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap"
+                >
+                  <ExternalLink className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>1. Login im Browser öffnen</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyAppUrl(appLoginBrowserUrl)}
+                  aria-label="Login-Link kopieren"
+                  title="Login-Link kopieren"
+                  className="min-w-[44px] min-h-[44px] px-3 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer shrink-0"
+                >
+                  {copiedAppUrl ? (
+                    <Check className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                  ) : (
+                    <Copy className="w-4 h-4" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+              {copiedAppUrl && (
+                <p className="text-[11px] text-emerald-700 font-medium">
+                  Login-Link kopiert — einfach in Chrome einfügen, falls sich der Browser nicht direkt öffnet.
+                </p>
+              )}
+            </div>
+
+            {/* Step 2: Paste login code back into the app */}
+            <div className="rounded-2xl border border-slate-200 bg-white p-3.5 space-y-2.5">
+              <label
+                htmlFor="app-handoff-code-input"
+                className="block text-xs font-bold text-slate-900"
+              >
+                Schritt 2 · Login-Code aus dem Browser einfügen
+              </label>
+              <textarea
+                id="app-handoff-code-input"
+                rows={2}
+                placeholder="KM1.… hier einfügen"
+                value={handoffCodeInput}
+                onChange={(e) => {
+                  setHandoffCodeInput(e.target.value);
+                  if (handoffError) setHandoffError(null);
+                }}
+                className="w-full p-2.5 text-base sm:text-xs font-mono text-slate-900 bg-slate-50 border border-slate-300 rounded-xl resize-none focus:outline-none focus:border-blue-700 focus:bg-white"
+              />
+
+              {handoffError && (
+                <p role="alert" className="text-xs text-red-700 font-medium leading-snug">
+                  {handoffError}
+                </p>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void handlePasteAndSignIn()}
+                disabled={handoffBusy}
+                className="w-full inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <ClipboardPaste className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>
+                  {handoffBusy
+                    ? 'Melde in der App an…'
+                    : handoffCodeInput.trim().length > 0
+                      ? '2. Mit Login-Code anmelden'
+                      : '2. Code einfügen & anmelden'}
+                </span>
+              </button>
+            </div>
+
+            <div className="pt-1 flex items-center justify-between gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => void executeDirectGoogleSignIn()}
+                className="text-slate-500 hover:text-slate-900 underline cursor-pointer py-1"
+              >
+                Direktes Pop-up testen
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowWebViewAuthModal(false)}
+                className="font-medium text-slate-700 hover:text-slate-950 cursor-pointer py-1"
+              >
+                Schließen
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
