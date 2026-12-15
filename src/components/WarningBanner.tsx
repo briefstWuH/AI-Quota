@@ -28,16 +28,18 @@ export function WarningBanner({
       <section
         aria-label="Warnstatus"
         data-testid="warning-banner"
-        className="bg-white border border-slate-200 rounded-xl px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
+        className="bg-white border border-slate-200 rounded-2xl sm:rounded-xl p-4 sm:px-5 sm:py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4"
       >
-        <div className="flex items-center gap-3">
-          <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0" aria-hidden="true" />
+        <div className="flex items-start sm:items-center gap-3">
+          <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
           <div className="text-sm text-slate-700">
             <span className="font-semibold text-slate-900">Alle Kontingente im Normalbereich</span>
-            <span className="mx-2 text-slate-300" aria-hidden="true">
+            <span className="hidden sm:inline mx-2 text-slate-300" aria-hidden="true">
               ·
             </span>
-            <span>Kein 5-Stunden- oder 7-Tage-Kontingent liegt unter deiner Warnschwelle.</span>
+            <span className="block sm:inline text-xs sm:text-sm text-slate-600 sm:text-slate-700 mt-0.5 sm:mt-0">
+              Kein 5-Stunden- oder 7-Tage-Kontingent liegt unter deiner Warnschwelle.
+            </span>
           </div>
         </div>
         {notificationsSupported && (
@@ -45,7 +47,7 @@ export function WarningBanner({
             type="button"
             onClick={onToggleBrowserAlerts}
             aria-pressed={browserAlertsEnabled}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
+            className={`self-start sm:self-auto inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-0 px-3.5 py-2 text-xs font-medium rounded-xl sm:rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
               browserAlertsEnabled
                 ? 'bg-slate-900 text-white border-slate-900 hover:bg-slate-800'
                 : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
@@ -73,7 +75,7 @@ export function WarningBanner({
       role="region"
       aria-live="polite"
       data-testid="warning-banner"
-      className={`rounded-xl border px-5 py-4 ${
+      className={`rounded-2xl sm:rounded-xl border p-4 sm:px-5 sm:py-4 ${
         hasCritical
           ? 'bg-red-50/75 border-red-200'
           : 'bg-amber-50/80 border-amber-200'
@@ -99,7 +101,7 @@ export function WarningBanner({
             type="button"
             onClick={onToggleBrowserAlerts}
             aria-pressed={browserAlertsEnabled}
-            className={`self-start sm:self-auto inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
+            className={`self-start sm:self-auto inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-0 px-3.5 sm:px-3 py-2 sm:py-1.5 text-xs font-medium rounded-xl sm:rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
               browserAlertsEnabled
                 ? 'bg-slate-900 text-white border-slate-900 hover:bg-slate-800'
                 : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'

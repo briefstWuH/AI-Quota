@@ -204,7 +204,7 @@ export function QuotaWindowRow({
       </div>
 
       {/* Always-accessible inline individual warning threshold control */}
-      <div className="mt-3.5 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+      <div className="mt-3.5 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -213,7 +213,7 @@ export function QuotaWindowRow({
             aria-label={`Warnung für ${meta.title} ${windowShort} ${
               snapshot.alertEnabled ? 'deaktivieren' : 'aktivieren'
             }`}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
+            className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-0 px-3 sm:px-2.5 py-2 sm:py-1.5 text-xs font-medium rounded-lg sm:rounded-md border transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
               snapshot.alertEnabled
                 ? 'bg-slate-50 text-slate-800 border-slate-300 hover:bg-slate-100'
                 : 'bg-white text-slate-400 border-slate-200 hover:text-slate-600'
@@ -232,21 +232,22 @@ export function QuotaWindowRow({
           </label>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5 sm:gap-1">
           <button
             type="button"
             onClick={() => setThreshold(snapshot.warnThresholdPct - 5, true)}
             disabled={!snapshot.alertEnabled || snapshot.warnThresholdPct <= 1}
             aria-label={`Warnschwelle ${windowShort} für ${meta.title} um 5 Prozent senken`}
-            className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+            className="w-11 h-11 sm:w-8 sm:h-8 inline-flex items-center justify-center rounded-lg sm:rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
           >
-            <Minus className="w-3.5 h-3.5" aria-hidden="true" />
+            <Minus className="w-4 h-4 sm:w-3.5 sm:h-3.5" aria-hidden="true" />
           </button>
 
           <div className="relative flex items-center">
             <input
               id={thresholdInputId}
               type="number"
+              inputMode="numeric"
               min={1}
               max={95}
               step={1}
@@ -260,7 +261,7 @@ export function QuotaWindowRow({
                 }
               }}
               onBlur={() => setThreshold(snapshot.warnThresholdPct, true)}
-              className="w-16 h-8 pl-2 pr-6 text-right text-xs font-mono tabular-nums font-semibold text-slate-900 bg-white border border-slate-200 rounded-md focus:border-blue-700 focus:outline-none disabled:bg-slate-50 disabled:text-slate-400"
+              className="w-18 sm:w-16 h-11 sm:h-8 pl-2 pr-6 text-right text-base sm:text-xs font-mono tabular-nums font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg sm:rounded-md focus:border-blue-700 focus:outline-none disabled:bg-slate-50 disabled:text-slate-400"
             />
             <span
               className="absolute right-2 text-xs font-mono text-slate-400 pointer-events-none"
@@ -275,18 +276,18 @@ export function QuotaWindowRow({
             onClick={() => setThreshold(snapshot.warnThresholdPct + 5, true)}
             disabled={!snapshot.alertEnabled || snapshot.warnThresholdPct >= 95}
             aria-label={`Warnschwelle ${windowShort} für ${meta.title} um 5 Prozent erhöhen`}
-            className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+            className="w-11 h-11 sm:w-8 sm:h-8 inline-flex items-center justify-center rounded-lg sm:rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
           >
-            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+            <Plus className="w-4 h-4 sm:w-3.5 sm:h-3.5" aria-hidden="true" />
           </button>
         </div>
       </div>
 
       {/* Expandable inline editor for remaining % and exact reset timestamp */}
       {editing && (
-        <div className="mt-4 pt-4 border-t border-dashed border-slate-200 space-y-3.5">
+        <div className="mt-4 pt-4 border-t border-dashed border-slate-200 space-y-4 sm:space-y-3.5">
           {/* Remaining quota slider + quick steppers */}
-          <div className="space-y-2">
+          <div className="space-y-2.5 sm:space-y-2">
             <div className="flex items-center justify-between gap-2">
               <label htmlFor={remainingInputId} className="text-xs font-medium text-slate-700">
                 Aktueller Stand ({windowShort})
@@ -296,7 +297,7 @@ export function QuotaWindowRow({
                   type="button"
                   onClick={() => setRemaining(snapshot.remainingPct - 10, true)}
                   aria-label={`Stand ${windowShort} für ${meta.title} um 10 Prozent verringern`}
-                  className="px-2 py-1 text-xs font-mono tabular-nums text-slate-700 bg-slate-100 hover:bg-slate-200 rounded cursor-pointer transition-colors"
+                  className="min-h-[40px] sm:min-h-0 px-3 sm:px-2 py-1.5 sm:py-1 text-xs font-mono tabular-nums text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg sm:rounded cursor-pointer transition-colors"
                 >
                   −10 %
                 </button>
@@ -304,7 +305,7 @@ export function QuotaWindowRow({
                   type="button"
                   onClick={() => setRemaining(snapshot.remainingPct + 10, true)}
                   aria-label={`Stand ${windowShort} für ${meta.title} um 10 Prozent erhöhen`}
-                  className="px-2 py-1 text-xs font-mono tabular-nums text-slate-700 bg-slate-100 hover:bg-slate-200 rounded cursor-pointer transition-colors"
+                  className="min-h-[40px] sm:min-h-0 px-3 sm:px-2 py-1.5 sm:py-1 text-xs font-mono tabular-nums text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg sm:rounded cursor-pointer transition-colors"
                 >
                   +10 %
                 </button>
@@ -328,6 +329,7 @@ export function QuotaWindowRow({
                 <input
                   id={remainingInputId}
                   type="number"
+                  inputMode="numeric"
                   min={0}
                   max={100}
                   step={1}
@@ -340,7 +342,7 @@ export function QuotaWindowRow({
                     }
                   }}
                   onBlur={() => setRemaining(snapshot.remainingPct, true)}
-                  className="w-16 h-8 pl-2 pr-6 text-right text-xs font-mono tabular-nums font-semibold text-slate-900 bg-white border border-slate-200 rounded-md focus:border-blue-700 focus:outline-none"
+                  className="w-18 sm:w-16 h-11 sm:h-8 pl-2 pr-6 text-right text-base sm:text-xs font-mono tabular-nums font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg sm:rounded-md focus:border-blue-700 focus:outline-none"
                 />
                 <span
                   className="absolute right-2 text-xs font-mono text-slate-400 pointer-events-none"
@@ -363,13 +365,13 @@ export function QuotaWindowRow({
                 type="datetime-local"
                 value={dateInput}
                 onChange={(e) => handleDateChange(e.target.value)}
-                className="flex-1 h-9 px-2.5 text-xs font-mono tabular-nums text-slate-900 bg-white border border-slate-200 rounded-md focus:border-blue-700 focus:outline-none"
+                className="flex-1 h-11 sm:h-9 px-3 sm:px-2.5 text-sm sm:text-xs font-mono tabular-nums text-slate-900 bg-white border border-slate-200 rounded-lg sm:rounded-md focus:border-blue-700 focus:outline-none"
               />
               <button
                 type="button"
                 onClick={handleResetWindowNow}
                 aria-label={`${meta.title} ${windowShort} jetzt auf 100 Prozent zurücksetzen`}
-                className="inline-flex items-center justify-center gap-1.5 h-9 px-3 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+                className="inline-flex items-center justify-center gap-1.5 h-11 sm:h-9 px-3.5 sm:px-3 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg sm:rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
               >
                 <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>100 % · +{windowShort}</span>

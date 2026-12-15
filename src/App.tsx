@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { User, onAuthStateChanged } from 'firebase/auth';
-import { Check, Cloud, CloudOff, Copy, ExternalLink, RotateCcw } from 'lucide-react';
+import { Check, Cloud, CloudOff, Copy, ExternalLink, RotateCcw, WifiOff } from 'lucide-react';
 import {
   AuthErrorSummary,
   FirestoreConnectionStatus,
@@ -41,10 +41,31 @@ import { SummaryStrip } from './components/SummaryStrip';
 import { QuotaTrackCard } from './components/QuotaTrackCard';
 import { ResetScheduleTable } from './components/ResetScheduleTable';
 import { DebugTab } from './components/DebugTab';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { MobileBottomNav, MobileNavSection } from './components/MobileBottomNav';
 
 type WorkspaceTab = 'quotas' | 'debug';
 
 const LOCAL_STORAGE_KEY = 'kontingent_monitor_local_v1';
+
+async function showQuotaNotification(title: string, body: string) {
+  try {
+    if ('serviceWorker' in navigator) {
+      const registration = await navigator.serviceWorker.getRegistration();
+      if (registration && typeof registration.showNotification === 'function') {
+        await registration.showNotification(title, {
+          body,
+          icon: '/pwa-192x192.png',
+          badge: '/pwa-192x192.png',
+        });
+        return;
+      }
+    }
+    new Notification(title, { body });
+  } catch {
+    // Ignore unsupported Notification constructor environments (e.g. Android WebView)
+  }
+}
 
 function loadLocalTracks(): Record<TrackId, QuotaTrack> {
   const now = Date.now();
@@ -78,6 +99,7 @@ export default function App() {
   const [syncRetryCount, setSyncRetryCount] = useState(0);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('quotas');
+  const [mobileSection, setMobileSection] = useState<MobileNavSection>('quotas');
   const [debugEntries, setDebugEntries] = useState<DebugEntry[]>(() =>
     debugLog.getEntries(),
   );
@@ -404,7 +426,7 @@ export default function App() {
     [tracks, nowMs],
   );
 
-  // Fire browser notification once whenever a new warning threshold breach appears
+  // Fire browser/PWA notification once whenever a new warning threshold breach appears
   useEffect(() => {
     if (!browserAlertsEnabled || !notificationsSupported) return;
     if (Notification.permission !== 'granted') return;
@@ -412,9 +434,10 @@ export default function App() {
     const currentIds = new Set(activeWarnings.map((w) => w.id));
     for (const warning of activeWarnings) {
       if (!lastNotifiedWarningsRef.current.has(warning.id)) {
-        new Notification(`Kontingent-Warnung: ${warning.trackTitle}`, {
-          body: `${getWindowShortLabelDe(warning.windowKey)}: nur noch ${warning.remainingPct} % frei (Schwelle ${warning.warnThresholdPct} %).`,
-        });
+        void showQuotaNotification(
+          `Kontingent-Warnung: ${warning.trackTitle}`,
+          `${getWindowShortLabelDe(warning.windowKey)}: nur noch ${warning.remainingPct} % frei (Schwelle ${warning.warnThresholdPct} %).`,
+        );
       }
     }
     lastNotifiedWarningsRef.current = currentIds;
@@ -425,6 +448,44 @@ export default function App() {
     [debugEntries],
   );
 
+  const handleSelectTab = useCallback((tab: WorkspaceTab) => {
+    setActiveTab(tab);
+    setMobileSection(tab === 'debug' ? 'debug' : 'quotas');
+  }, []);
+
+  const handleMobileNavSelect = useCallback(
+    (section: MobileNavSection) => {
+      setMobileSection(section);
+      if (section === 'debug') {
+        setActiveTab('debug');
+        window.scrollTo({ top: 0, behavior: 'instant' });
+        return;
+      }
+
+      const switchingFromDebug = activeTab !== 'quotas';
+      setActiveTab('quotas');
+
+      if (section === 'quotas') {
+        window.scrollTo({ top: 0, behavior: switchingFromDebug ? 'instant' : 'smooth' });
+        return;
+      }
+
+      const scrollToSchedule = () => {
+        const el = document.getElementById('reset-plan');
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      };
+
+      if (switchingFromDebug) {
+        window.setTimeout(scrollToSchedule, 50);
+      } else {
+        scrollToSchedule();
+      }
+    },
+    [activeTab],
+  );
+
   return (
     <div id="top" className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
       <TopBar
@@ -433,18 +494,18 @@ export default function App() {
         authBusy={authBusy}
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
-        onNavigateQuotas={() => setActiveTab('quotas')}
+        onNavigateQuotas={() => handleSelectTab('quotas')}
       />
 
-      <main className="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
+      <main className="flex-1 max-w-[1360px] w-full mx-auto px-3.5 sm:px-6 lg:px-8 pt-5 pb-24 md:py-8 space-y-5 sm:space-y-8">
         {/* Page Heading + Workspace Tabs + Account Sync Context */}
-        <section className="space-y-5">
-          <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
+        <section className="space-y-4 sm:space-y-5">
+          <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-3 sm:gap-4">
             <div className="max-w-2xl">
-              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-950 text-balance">
+              <h1 className="text-xl sm:text-3xl font-bold tracking-tight text-slate-950 text-balance">
                 KI-Kontingente auf einen Blick
               </h1>
-              <p className="mt-1.5 text-sm sm:text-base text-slate-600">
+              <p className="mt-1 sm:mt-1.5 text-xs sm:text-base text-slate-600">
                 Claude, Codex sowie Antigravity getrennt nach Gemini und Claude — mit
                 individuellen 5-Stunden- und 7-Tage-Warnschwellen und exakten Reset-Countdowns.
               </p>
@@ -452,9 +513,9 @@ export default function App() {
 
             <div className="flex items-center gap-3 text-xs text-slate-600 shrink-0">
               {user ? (
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 min-w-0">
                   <Cloud className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
-                  <span>
+                  <span className="truncate">
                     {syncLoading
                       ? 'Synchronisiere mit Google-Konto…'
                       : `Synchronisiert über ${user.email}`}
@@ -480,8 +541,8 @@ export default function App() {
             </div>
           </div>
 
-          {/* Primary Workspace Tab Bar (Kontingente | Debugging) */}
-          <div className="border-b border-slate-200 flex items-center justify-between gap-4">
+          {/* Primary Workspace Tab Bar (Desktop / Tablet; Mobile uses fixed BottomNav) */}
+          <div className="hidden md:flex border-b border-slate-200 items-center justify-between gap-4">
             <div role="tablist" aria-label="Ansichten" className="flex items-center gap-6">
               <button
                 type="button"
@@ -489,7 +550,7 @@ export default function App() {
                 id="tab-quotas"
                 aria-selected={activeTab === 'quotas'}
                 aria-controls="panel-quotas"
-                onClick={() => setActiveTab('quotas')}
+                onClick={() => handleSelectTab('quotas')}
                 className={`pb-3 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
                   activeTab === 'quotas'
                     ? 'border-slate-950 text-slate-950'
@@ -505,7 +566,7 @@ export default function App() {
                 id="tab-debug"
                 aria-selected={activeTab === 'debug'}
                 aria-controls="panel-debug"
-                onClick={() => setActiveTab('debug')}
+                onClick={() => handleSelectTab('debug')}
                 className={`pb-3 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
                   activeTab === 'debug'
                     ? 'border-slate-950 text-slate-950'
@@ -526,11 +587,14 @@ export default function App() {
           </div>
         </section>
 
+        {/* PWA Install / Smartphone Browser Handoff */}
+        <PWAInstallButton />
+
         {/* Auth or Sync Error Notice */}
         {(authError || syncError) && (
           <div
             role="alert"
-            className="bg-red-50 border border-red-200 rounded-xl px-5 py-3.5 text-sm text-red-900 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3"
+            className="bg-red-50 border border-red-200 rounded-2xl sm:rounded-xl p-4 sm:px-5 sm:py-3.5 text-sm text-red-900 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3"
           >
             <div className="space-y-0.5 min-w-0">
               <p className="font-medium">
@@ -606,7 +670,7 @@ export default function App() {
               )}
               <button
                 type="button"
-                onClick={() => setActiveTab('debug')}
+                onClick={() => handleSelectTab('debug')}
                 className="text-xs font-semibold text-red-900 underline cursor-pointer whitespace-nowrap"
               >
                 Debugging öffnen
@@ -630,7 +694,7 @@ export default function App() {
             id="panel-quotas"
             role="tabpanel"
             aria-labelledby="tab-quotas"
-            className="space-y-8"
+            className="space-y-6 sm:space-y-8"
           >
             {/* Active Warning Strip */}
             <WarningBanner
@@ -738,7 +802,7 @@ export default function App() {
       </main>
 
       {/* Quiet Footer */}
-      <footer className="border-t border-slate-200 bg-white mt-12">
+      <footer className="border-t border-slate-200 bg-white mt-8 sm:mt-12 pb-20 md:pb-0">
         <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs text-slate-500">
           <p>
             Kontingent-Monitor · Individuelle 5h- und 7-Tage-Warnschwellen werden über dein
@@ -747,13 +811,32 @@ export default function App() {
           <button
             type="button"
             onClick={handleResetDemoDefaults}
-            className="inline-flex items-center gap-1.5 text-slate-600 hover:text-slate-950 font-medium transition-colors self-start sm:self-auto cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 text-slate-600 hover:text-slate-950 font-medium transition-colors self-start sm:self-auto cursor-pointer whitespace-nowrap"
           >
             <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Beispielwerte zurücksetzen</span>
           </button>
         </div>
       </footer>
+
+      {/* Offline Status Banner */}
+      {!isOnline && (
+        <div
+          role="status"
+          className="fixed bottom-16 md:bottom-4 left-3.5 right-3.5 md:left-auto md:right-4 z-40 bg-slate-900 text-white px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-2.5 text-xs font-medium"
+        >
+          <WifiOff className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
+          <span>Offline-Modus — Änderungen werden lokal zwischengespeichert.</span>
+        </div>
+      )}
+
+      {/* Mobile Thumb-Zone Bottom Navigation */}
+      <MobileBottomNav
+        activeSection={mobileSection}
+        warningCount={activeWarnings.length}
+        debugErrorCount={debugErrorCount}
+        onSelect={handleMobileNavSelect}
+      />
     </div>
   );
 }
