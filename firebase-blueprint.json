@@ -1,0 +1,157 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private Google-authenticated user profile document storing minimal account metadata.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the profile owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name from Google Account.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google email address (private to owner).",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "browserAlertsEnabled": {
+          "type": "boolean",
+          "description": "Whether the user opted into browser notifications on quota threshold breaches."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user profile was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "displayName",
+        "email",
+        "browserAlertsEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "QuotaTrack": {
+      "title": "QuotaTrack",
+      "description": "Individual AI quota track (Claude, Codex, Antigravity Gemini, or Antigravity Claude) with independent 5-hour and 7-day rolling limits, alert thresholds, and exact reset timestamps.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID owning this quota track.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "trackId": {
+          "type": "string",
+          "description": "Stable identifier for the quota track.",
+          "enum": [
+            "claude",
+            "codex",
+            "antigravity_gemini",
+            "antigravity_claude"
+          ],
+          "minLength": 5,
+          "maxLength": 32,
+          "pattern": "^[a-z_]+$"
+        },
+        "planLabel": {
+          "type": "string",
+          "description": "User-editable subscription or tier label (e.g., Claude Max, Codex Pro).",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "remaining5h": {
+          "type": "number",
+          "description": "Remaining quota percentage (0-100) in the 5-hour rolling window."
+        },
+        "warnThreshold5h": {
+          "type": "number",
+          "description": "Warning threshold percentage (1-95) for the 5-hour window."
+        },
+        "alertEnabled5h": {
+          "type": "boolean",
+          "description": "Whether threshold warning is active for the 5-hour window."
+        },
+        "resetAt5h": {
+          "type": "number",
+          "description": "Exact UTC epoch millisecond timestamp when the 5-hour quota resets."
+        },
+        "remaining7d": {
+          "type": "number",
+          "description": "Remaining quota percentage (0-100) in the 7-day rolling window."
+        },
+        "warnThreshold7d": {
+          "type": "number",
+          "description": "Warning threshold percentage (1-95) for the 7-day window."
+        },
+        "alertEnabled7d": {
+          "type": "boolean",
+          "description": "Whether threshold warning is active for the 7-day window."
+        },
+        "resetAt7d": {
+          "type": "number",
+          "description": "Exact UTC epoch millisecond timestamp when the 7-day quota resets."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the quota track was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the quota track was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "trackId",
+        "planLabel",
+        "remaining5h",
+        "warnThreshold5h",
+        "alertEnabled5h",
+        "resetAt5h",
+        "remaining7d",
+        "warnThreshold7d",
+        "alertEnabled7d",
+        "resetAt7d",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private user profile document keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/quotas/{quotaId}": {
+      "schema": {
+        "$ref": "#/entities/QuotaTrack"
+      },
+      "description": "Per-user quota tracks for claude, codex, antigravity_gemini, and antigravity_claude."
+    }
+  }
+}

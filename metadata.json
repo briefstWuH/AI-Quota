@@ -1,0 +1,6 @@
+{
+  "name": "Kontingent-Monitor",
+  "description": "Einseitige Übersicht für Claude-, Codex- und Antigravity-Kontingente (Gemini & Claude) mit Google-Anmeldung, individuellen 5h- und 7-Tage-Warnschwellen sowie exakten Reset-Countdowns.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,510 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { User, onAuthStateChanged } from 'firebase/auth';
+import { Cloud, CloudOff, RotateCcw } from 'lucide-react';
+import { auth, signInWithGoogle, signOutUser } from './firebase';
+import {
+  ensureUserWorkspace,
+  saveBrowserAlertPreference,
+  saveQuotaTrack,
+  subscribeUserQuotas,
+} from './services/quotaRepository';
+import { QuotaTrack, ScheduleFilter, TRACK_ORDER, TrackId, WindowKey } from './types/quota';
+import {
+  collectAllWindowSnapshots,
+  computeDashboardSummary,
+  computeNextResetAt,
+  createDefaultTracks,
+  getActiveWarnings,
+  getWindowShortLabelDe,
+  sanitizeQuotaTrack,
+  updateTrackField,
+} from './utils/quotaLogic';
+import { TopBar } from './components/TopBar';
+import { WarningBanner } from './components/WarningBanner';
+import { SummaryStrip } from './components/SummaryStrip';
+import { QuotaTrackCard } from './components/QuotaTrackCard';
+import { ResetScheduleTable } from './components/ResetScheduleTable';
+
+const LOCAL_STORAGE_KEY = 'kontingent_monitor_local_v1';
+
+function loadLocalTracks(): Record<TrackId, QuotaTrack> {
+  const now = Date.now();
+  const fallback = createDefaultTracks(now);
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<Record<TrackId, QuotaTrack>>;
+    const result = { ...fallback };
+    for (const id of TRACK_ORDER) {
+      if (parsed[id]) {
+        result[id] = sanitizeQuotaTrack({ ...fallback[id], ...parsed[id], trackId: id }, now);
+      }
+    }
+    return result;
+  } catch {
+    return fallback;
+  }
+}
+
+export default function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [syncLoading, setSyncLoading] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncRetryCount, setSyncRetryCount] = useState(0);
+
+  const [tracks, setTracks] = useState<Record<TrackId, QuotaTrack>>(() => loadLocalTracks());
+  const [browserAlertsEnabled, setBrowserAlertsEnabled] = useState(false);
+  const [scheduleFilter, setScheduleFilter] = useState<ScheduleFilter>('all');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const tracksRef = useRef(tracks);
+  tracksRef.current = tracks;
+
+  const saveTimersRef = useRef<Partial<Record<TrackId, number>>>({});
+  const lastNotifiedWarningsRef = useRef<Set<string>>(new Set());
+
+  const notificationsSupported =
+    typeof window !== 'undefined' && 'Notification' in window;
+
+  // Live 1-second clock tick for exact countdowns (never writes to Firestore)
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Auth listener
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      setUser(firebaseUser);
+      setAuthReady(true);
+      if (!firebaseUser) {
+        setSyncLoading(false);
+        setSyncError(null);
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  // Firestore workspace bootstrap & live subscription when signed in
+  const uid = user?.uid ?? null;
+  useEffect(() => {
+    if (!authReady || !uid || !user) return;
+    let cancelled = false;
+    let unsubscribeSnapshot: (() => void) | null = null;
+
+    const connect = async () => {
+      setSyncLoading(true);
+      setSyncError(null);
+      try {
+        const { browserAlertsEnabled: savedPref } = await ensureUserWorkspace(
+          user,
+          tracksRef.current,
+        );
+        if (cancelled) return;
+        setBrowserAlertsEnabled(savedPref);
+        unsubscribeSnapshot = subscribeUserQuotas(
+          uid,
+          (remoteTracks) => {
+            if (!cancelled) {
+              setTracks(remoteTracks);
+              setSyncLoading(false);
+            }
+          },
+          (err) => {
+            if (!cancelled) {
+              setSyncError(err.message);
+              setSyncLoading(false);
+            }
+          },
+        );
+      } catch (err) {
+        if (!cancelled) {
+          setSyncError(
+            err instanceof Error
+              ? err.message
+              : 'Kontingente konnten nicht geladen werden.',
+          );
+          setSyncLoading(false);
+        }
+      }
+    };
+
+    void connect();
+
+    return () => {
+      cancelled = true;
+      if (unsubscribeSnapshot) unsubscribeSnapshot();
+    };
+  }, [authReady, uid, user, syncRetryCount]);
+
+  // Always mirror tracks to localStorage so transient disconnects never drop edits
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(tracks));
+    } catch {
+      // Ignore storage quota errors in private browsing
+    }
+  }, [tracks]);
+
+  // Clean up debounce timers on unmount
+  useEffect(() => {
+    return () => {
+      Object.values(saveTimersRef.current).forEach((id) => {
+        if (typeof id === 'number') window.clearTimeout(id);
+      });
+    };
+  }, []);
+
+  const persistTrack = useCallback(
+    (track: QuotaTrack, immediate: boolean) => {
+      if (!uid) return;
+      const existingTimer = saveTimersRef.current[track.trackId];
+      if (typeof existingTimer === 'number') {
+        window.clearTimeout(existingTimer);
+      }
+
+      const executeWrite = async () => {
+        try {
+          setSyncError(null);
+          await saveQuotaTrack(uid, track);
+        } catch (err) {
+          setSyncError(
+            err instanceof Error
+              ? err.message
+              : 'Änderung konnte nicht gespeichert werden.',
+          );
+        }
+      };
+
+      if (immediate) {
+        void executeWrite();
+      } else {
+        saveTimersRef.current[track.trackId] = window.setTimeout(() => {
+          void executeWrite();
+        }, 1000);
+      }
+    },
+    [uid],
+  );
+
+  const handleUpdateTrack = useCallback(
+    (
+      trackId: TrackId,
+      patch: Partial<Omit<QuotaTrack, 'trackId'>>,
+      immediate = false,
+    ) => {
+      const nextMap = updateTrackField(tracksRef.current, trackId, patch, Date.now());
+      setTracks(nextMap);
+      persistTrack(nextMap[trackId], immediate);
+    },
+    [persistTrack],
+  );
+
+  const handleQuickReset = useCallback(
+    (trackId: TrackId, windowKey: WindowKey) => {
+      const nextResetAt = computeNextResetAt(windowKey, Date.now());
+      handleUpdateTrack(
+        trackId,
+        windowKey === '5h'
+          ? { remaining5h: 100, resetAt5h: nextResetAt }
+          : { remaining7d: 100, resetAt7d: nextResetAt },
+        true,
+      );
+    },
+    [handleUpdateTrack],
+  );
+
+  const handleResetDemoDefaults = () => {
+    const fresh = createDefaultTracks(Date.now());
+    setTracks(fresh);
+    if (uid) {
+      TRACK_ORDER.forEach((id) => persistTrack(fresh[id], true));
+    }
+  };
+
+  const handleSignIn = async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!msg.includes('popup-closed-by-user')) {
+        setAuthError(
+          'Anmeldung mit Google konnte nicht abgeschlossen werden. Bitte erlaube Pop-ups für diese Seite und versuche es erneut.',
+        );
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await signOutUser();
+    } catch {
+      setAuthError('Abmeldung fehlgeschlagen. Bitte erneut versuchen.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleToggleBrowserAlerts = async () => {
+    if (!notificationsSupported) return;
+    if (!browserAlertsEnabled) {
+      let permission = Notification.permission;
+      if (permission === 'default') {
+        permission = await Notification.requestPermission();
+      }
+      if (permission !== 'granted') {
+        setAuthError(
+          'Browser-Benachrichtigungen wurden nicht erlaubt. Du kannst sie in den Browser-Einstellungen freigeben.',
+        );
+        return;
+      }
+      setBrowserAlertsEnabled(true);
+      if (uid) {
+        try {
+          await saveBrowserAlertPreference(uid, true);
+        } catch (err) {
+          setSyncError(err instanceof Error ? err.message : String(err));
+        }
+      }
+    } else {
+      setBrowserAlertsEnabled(false);
+      if (uid) {
+        try {
+          await saveBrowserAlertPreference(uid, false);
+        } catch (err) {
+          setSyncError(err instanceof Error ? err.message : String(err));
+        }
+      }
+    }
+  };
+
+  const snapshots = useMemo(
+    () => collectAllWindowSnapshots(tracks, nowMs),
+    [tracks, nowMs],
+  );
+  const activeWarnings = useMemo(
+    () => getActiveWarnings(tracks, nowMs),
+    [tracks, nowMs],
+  );
+  const summary = useMemo(
+    () => computeDashboardSummary(tracks, nowMs),
+    [tracks, nowMs],
+  );
+
+  // Fire browser notification once whenever a new warning threshold breach appears
+  useEffect(() => {
+    if (!browserAlertsEnabled || !notificationsSupported) return;
+    if (Notification.permission !== 'granted') return;
+
+    const currentIds = new Set(activeWarnings.map((w) => w.id));
+    for (const warning of activeWarnings) {
+      if (!lastNotifiedWarningsRef.current.has(warning.id)) {
+        new Notification(`Kontingent-Warnung: ${warning.trackTitle}`, {
+          body: `${getWindowShortLabelDe(warning.windowKey)}: nur noch ${warning.remainingPct} % frei (Schwelle ${warning.warnThresholdPct} %).`,
+        });
+      }
+    }
+    lastNotifiedWarningsRef.current = currentIds;
+  }, [activeWarnings, browserAlertsEnabled, notificationsSupported]);
+
+  return (
+    <div id="top" className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+      <TopBar
+        user={user}
+        authReady={authReady}
+        authBusy={authBusy}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+      />
+
+      <main className="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
+        {/* Page Heading + Account Sync Context */}
+        <section className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
+          <div className="max-w-2xl">
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-950 text-balance">
+              KI-Kontingente auf einen Blick
+            </h1>
+            <p className="mt-1.5 text-sm sm:text-base text-slate-600">
+              Claude, Codex sowie Antigravity getrennt nach Gemini und Claude — mit
+              individuellen 5-Stunden- und 7-Tage-Warnschwellen und exakten Reset-Countdowns.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-3 text-xs text-slate-600 shrink-0">
+            {user ? (
+              <div className="flex items-center gap-2">
+                <Cloud className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
+                <span>
+                  {syncLoading
+                    ? 'Synchronisiere mit Google-Konto…'
+                    : `Synchronisiert über ${user.email}`}
+                </span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <CloudOff className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+                <span>Lokale Vorschau — mit Google anmelden für Cloud-Sync</span>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Auth or Sync Error Notice */}
+        {(authError || syncError) && (
+          <div
+            role="alert"
+            className="bg-red-50 border border-red-200 rounded-xl px-5 py-3.5 text-sm text-red-800 flex flex-wrap items-center justify-between gap-3"
+          >
+            <span>
+              {authError ||
+                (syncError &&
+                (syncError.includes('offline') || syncError.includes('unavailable'))
+                  ? 'Cloud Firestore ist aktuell nicht erreichbar. Deine Werte bleiben lokal erhalten — bitte Internetverbindung oder Proxy prüfen.'
+                  : 'Synchronisierungsfehler mit dem Google-Konto aufgetreten.')}
+            </span>
+            <div className="flex items-center gap-3 shrink-0">
+              {syncError && uid && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSyncError(null);
+                    setSyncRetryCount((c) => c + 1);
+                  }}
+                  className="px-3 py-1 text-xs font-semibold text-white bg-red-800 hover:bg-red-900 rounded-md transition-colors cursor-pointer"
+                >
+                  Erneut verbinden
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthError(null);
+                  setSyncError(null);
+                }}
+                className="text-xs font-semibold text-red-900 underline cursor-pointer"
+              >
+                Schließen
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Active Warning Strip */}
+        <WarningBanner
+          warnings={activeWarnings}
+          nowMs={nowMs}
+          browserAlertsEnabled={browserAlertsEnabled}
+          notificationsSupported={notificationsSupported}
+          onToggleBrowserAlerts={handleToggleBrowserAlerts}
+        />
+
+        {/* Summary KPI Strip */}
+        <SummaryStrip summary={summary} nowMs={nowMs} />
+
+        {/* Section 1: Claude & Codex */}
+        <section id="kontingente" aria-labelledby="direct-providers-heading" className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1">
+            <h2
+              id="direct-providers-heading"
+              className="text-lg font-bold text-slate-950 tracking-tight"
+            >
+              Claude &amp; Codex
+            </h2>
+            <p className="text-xs text-slate-500">
+              Warnschwellen sind direkt pro 5-Stunden- und 7-Tage-Fenster einstellbar
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+            <QuotaTrackCard
+              track={tracks.claude}
+              nowMs={nowMs}
+              onUpdateTrack={(patch, immediate) =>
+                handleUpdateTrack('claude', patch, immediate)
+              }
+            />
+            <QuotaTrackCard
+              track={tracks.codex}
+              nowMs={nowMs}
+              onUpdateTrack={(patch, immediate) =>
+                handleUpdateTrack('codex', patch, immediate)
+              }
+            />
+          </div>
+        </section>
+
+        {/* Section 2: Antigravity split into Gemini & Claude */}
+        <section id="antigravity" aria-labelledby="antigravity-heading" className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1">
+            <div>
+              <h2
+                id="antigravity-heading"
+                className="text-lg font-bold text-slate-950 tracking-tight"
+              >
+                Antigravity Kontingent
+              </h2>
+            </div>
+            <p className="text-xs text-slate-500">
+              Getrennte Überwachung für Antigravity Gemini und Antigravity Claude
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+            <QuotaTrackCard
+              track={tracks.antigravity_gemini}
+              nowMs={nowMs}
+              onUpdateTrack={(patch, immediate) =>
+                handleUpdateTrack('antigravity_gemini', patch, immediate)
+              }
+            />
+            <QuotaTrackCard
+              track={tracks.antigravity_claude}
+              nowMs={nowMs}
+              onUpdateTrack={(patch, immediate) =>
+                handleUpdateTrack('antigravity_claude', patch, immediate)
+              }
+            />
+          </div>
+        </section>
+
+        {/* Section 3: Chronological Reset Schedule */}
+        <ResetScheduleTable
+          snapshots={snapshots}
+          filter={scheduleFilter}
+          nowMs={nowMs}
+          onChangeFilter={setScheduleFilter}
+          onQuickReset={handleQuickReset}
+        />
+      </main>
+
+      {/* Quiet Footer */}
+      <footer className="border-t border-slate-200 bg-white mt-12">
+        <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs text-slate-500">
+          <p>
+            Kontingent-Monitor · Individuelle 5h- und 7-Tage-Warnschwellen werden über dein
+            Google-Konto gespeichert.
+          </p>
+          <button
+            type="button"
+            onClick={handleResetDemoDefaults}
+            className="inline-flex items-center gap-1.5 text-slate-600 hover:text-slate-950 font-medium transition-colors self-start sm:self-auto cursor-pointer whitespace-nowrap"
+          >
+            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Beispielwerte zurücksetzen</span>
+          </button>
+        </div>
+      </footer>
+    </div>
+  );
+}

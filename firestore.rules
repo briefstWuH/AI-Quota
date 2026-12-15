@@ -1,0 +1,234 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable hardened primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTrackId(id) {
+      return id is string
+        && id.size() >= 5
+        && id.size() <= 32
+        && id.matches('^[a-z_]+$')
+        && id in ['claude', 'codex', 'antigravity_gemini', 'antigravity_claude'];
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidPercentage(val) {
+      return (val is int || val is float) && val >= 0 && val <= 100;
+    }
+
+    function isValidThreshold(val) {
+      return (val is int || val is float) && val >= 1 && val <= 95;
+    }
+
+    function isValidEpochMs(val) {
+      return (val is int || val is float) && val >= 1700000000000 && val <= 4102444800000;
+    }
+
+    // Validation Blueprint: UserProfile
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'displayName',
+          'email',
+          'browserAlertsEnabled',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'displayName',
+          'email',
+          'browserAlertsEnabled',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.browserAlertsEnabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: QuotaTrack
+    function isValidQuotaTrack(data, userId, quotaId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'trackId',
+          'planLabel',
+          'remaining5h',
+          'warnThreshold5h',
+          'alertEnabled5h',
+          'resetAt5h',
+          'remaining7d',
+          'warnThreshold7d',
+          'alertEnabled7d',
+          'resetAt7d',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'trackId',
+          'planLabel',
+          'remaining5h',
+          'warnThreshold5h',
+          'alertEnabled5h',
+          'resetAt5h',
+          'remaining7d',
+          'warnThreshold7d',
+          'alertEnabled7d',
+          'resetAt7d',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidTrackId(data.trackId)
+        && data.trackId == quotaId
+        && data.planLabel is string
+        && data.planLabel.size() >= 1
+        && data.planLabel.size() <= 64
+        && isValidPercentage(data.remaining5h)
+        && isValidThreshold(data.warnThreshold5h)
+        && data.alertEnabled5h is bool
+        && isValidEpochMs(data.resetAt5h)
+        && isValidPercentage(data.remaining7d)
+        && isValidThreshold(data.warnThreshold7d)
+        && data.alertEnabled7d is bool
+        && isValidEpochMs(data.resetAt7d)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Private User Profile (PII strictly isolated to owner)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update notification preference
+          incoming().diff(existing()).affectedKeys().hasOnly(['browserAlertsEnabled', 'updatedAt']) ||
+          // Action: Refresh Google profile metadata
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'browserAlertsEnabled', 'updatedAt'])
+        );
+
+      allow delete: if false;
+
+      // Subcollection: User Quota Tracks (claude, codex, antigravity_gemini, antigravity_claude)
+      match /quotas/{quotaId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidTrackId(quotaId)
+          && (resource == null || existing().ownerId == request.auth.uid);
+
+        allow list: if isOwner(userId)
+          && isValidId(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTrackId(quotaId)
+          && isValidQuotaTrack(incoming(), userId, quotaId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidTrackId(quotaId)
+          && isValidQuotaTrack(incoming(), userId, quotaId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().trackId == existing().trackId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && (
+            // Action: 5-hour window adjustments
+            incoming().diff(existing()).affectedKeys().hasOnly(['remaining5h', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['warnThreshold5h', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['alertEnabled5h', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['resetAt5h', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['remaining5h', 'resetAt5h', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['remaining5h', 'warnThreshold5h', 'alertEnabled5h', 'resetAt5h', 'updatedAt']) ||
+            // Action: 7-day window adjustments
+            incoming().diff(existing()).affectedKeys().hasOnly(['remaining7d', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['warnThreshold7d', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['alertEnabled7d', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['resetAt7d', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['remaining7d', 'resetAt7d', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['remaining7d', 'warnThreshold7d', 'alertEnabled7d', 'resetAt7d', 'updatedAt']) ||
+            // Action: Plan label or combined quota track update
+            incoming().diff(existing()).affectedKeys().hasOnly(['planLabel', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'planLabel',
+              'remaining5h',
+              'warnThreshold5h',
+              'alertEnabled5h',
+              'resetAt5h',
+              'remaining7d',
+              'warnThreshold7d',
+              'alertEnabled7d',
+              'resetAt7d',
+              'updatedAt'
+            ])
+          );
+
+        allow delete: if false;
+      }
+    }
+  }
+}
