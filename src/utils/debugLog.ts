@@ -25,12 +25,22 @@ export interface DiagnosticsSnapshot {
   projectId: string;
   firestoreDatabaseId: string;
   authDomain: string;
+  origin?: string;
+  hostname?: string;
+  isInIframe?: boolean;
+  cookiesEnabled?: boolean;
+  localStorageAvailable?: boolean;
+  sessionStorageAvailable?: boolean;
+  indexedDbAvailable?: boolean;
   userSignedIn: boolean;
   userId: string | null;
   emailVerified: boolean | null;
+  lastAuthError?: { code: string; message: string } | null;
 }
 
 export const MAX_DEBUG_ENTRIES = 300;
+const DEBUG_SESSION_STORAGE_KEY = 'kontingent_monitor_debug_log_v1';
+const MAX_PERSISTED_ENTRIES = 100;
 
 let entryCounter = 0;
 
@@ -159,6 +169,46 @@ class DebugLogStore {
   private listeners = new Set<Listener>();
   private runtimeHooksInstalled = false;
 
+  constructor() {
+    this.hydrateFromSession();
+  }
+
+  private hydrateFromSession(): void {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = window.sessionStorage.getItem(DEBUG_SESSION_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const valid = parsed.filter(
+          (item): item is DebugEntry =>
+            typeof item === 'object' &&
+            item !== null &&
+            typeof item.id === 'string' &&
+            typeof item.timestamp === 'number' &&
+            typeof item.level === 'string' &&
+            typeof item.category === 'string' &&
+            typeof item.title === 'string',
+        );
+        this.entries = valid.slice(0, MAX_PERSISTED_ENTRIES);
+      }
+    } catch {
+      // Ignore storage access errors in restricted iframe environments
+    }
+  }
+
+  private persistToSession(): void {
+    if (typeof window === 'undefined') return;
+    try {
+      window.sessionStorage.setItem(
+        DEBUG_SESSION_STORAGE_KEY,
+        JSON.stringify(this.entries.slice(0, MAX_PERSISTED_ENTRIES)),
+      );
+    } catch {
+      // Ignore storage quota or access errors
+    }
+  }
+
   log(
     level: DebugLevel,
     category: DebugCategory,
@@ -167,6 +217,7 @@ class DebugLogStore {
   ): DebugEntry {
     const entry = createDebugEntry(level, category, title, details);
     this.entries = appendDebugEntry(this.entries, entry, MAX_DEBUG_ENTRIES);
+    this.persistToSession();
     this.emit();
     return entry;
   }
@@ -177,6 +228,7 @@ class DebugLogStore {
 
   clear(): void {
     this.entries = [];
+    this.persistToSession();
     this.emit();
   }
 

@@ -1,5 +1,12 @@
 import { initializeApp } from 'firebase/app';
-import { GoogleAuthProvider, getAuth, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  GoogleAuthProvider,
+  getAuth,
+  getRedirectResult,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+} from 'firebase/auth';
 import {
   Firestore,
   doc,
@@ -10,10 +17,20 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import { debugLog } from './utils/debugLog';
+import {
+  AuthEnvironmentInfo,
+  collectAuthEnvironment,
+  extractAuthErrorCode,
+} from './utils/authDiagnostics';
 
 debugLog.installRuntimeHooks();
 
 export type FirestoreConnectionStatus = 'checking' | 'connected' | 'offline';
+
+export interface AuthErrorSummary {
+  code: string;
+  message: string;
+}
 
 export const firebaseRuntimeConfig = {
   projectId: firebaseConfig.projectId,
@@ -21,6 +38,8 @@ export const firebaseRuntimeConfig = {
   authDomain: firebaseConfig.authDomain,
   transport: 'experimentalForceLongPolling (memoryLocalCache)',
 } as const;
+
+export const authEnvironment: AuthEnvironmentInfo = collectAuthEnvironment();
 
 const app = initializeApp(firebaseConfig);
 
@@ -54,8 +73,43 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
+debugLog.log('info', 'auth', 'Auth-Umgebung geprüft', {
+  authDomain: firebaseConfig.authDomain,
+  origin: authEnvironment.origin,
+  hostname: authEnvironment.hostname,
+  isInIframe: authEnvironment.isInIframe,
+  cookiesEnabled: authEnvironment.cookiesEnabled,
+  localStorageAvailable: authEnvironment.localStorageAvailable,
+  sessionStorageAvailable: authEnvironment.sessionStorageAvailable,
+  indexedDbAvailable: authEnvironment.indexedDbAvailable,
+});
+
 let currentConnectionStatus: FirestoreConnectionStatus = 'checking';
 const connectionListeners = new Set<(status: FirestoreConnectionStatus) => void>();
+
+let lastAuthError: AuthErrorSummary | null = null;
+const authErrorListeners = new Set<(err: AuthErrorSummary | null) => void>();
+
+function setLastAuthError(err: AuthErrorSummary | null) {
+  lastAuthError = err;
+  for (const listener of authErrorListeners) {
+    listener(err);
+  }
+}
+
+export function getLastAuthError(): AuthErrorSummary | null {
+  return lastAuthError;
+}
+
+export function subscribeLastAuthError(
+  listener: (err: AuthErrorSummary | null) => void,
+): () => void {
+  authErrorListeners.add(listener);
+  listener(lastAuthError);
+  return () => {
+    authErrorListeners.delete(listener);
+  };
+}
 
 function setConnectionStatus(status: FirestoreConnectionStatus) {
   currentConnectionStatus = status;
@@ -153,12 +207,62 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export async function checkPendingRedirectSignIn(): Promise<void> {
+  try {
+    const result = await getRedirectResult(auth);
+    if (result?.user) {
+      setLastAuthError(null);
+      debugLog.log('info', 'auth', 'Google-Weiterleitungsanmeldung abgeschlossen', {
+        uid: result.user.uid,
+        emailVerified: result.user.emailVerified,
+        providerId: result.providerId,
+      });
+    }
+  } catch (error) {
+    const code = extractAuthErrorCode(error);
+    const message = error instanceof Error ? error.message : String(error);
+    setLastAuthError({ code, message });
+    debugLog.log('error', 'auth', `Weiterleitungsanmeldung fehlgeschlagen (${code})`, {
+      code,
+      message,
+      origin: authEnvironment.origin,
+      isInIframe: authEnvironment.isInIframe,
+    });
+  }
+}
+
 export async function signInWithGoogle() {
+  const env = collectAuthEnvironment();
+  setLastAuthError(null);
   debugLog.log('info', 'auth', 'Google-Anmeldung gestartet (signInWithPopup)', {
     authDomain: firebaseConfig.authDomain,
+    origin: env.origin,
+    hostname: env.hostname,
+    isInIframe: env.isInIframe,
+    cookiesEnabled: env.cookiesEnabled,
+    localStorageAvailable: env.localStorageAvailable,
   });
+
+  // Warn if popup stays pending without resolving (common when cross-origin iframe loses opener channel)
+  let stallTimer: number | null = null;
+  if (typeof window !== 'undefined') {
+    stallTimer = window.setTimeout(() => {
+      debugLog.log(
+        'warn',
+        'auth',
+        'Google-Anmeldung wartet noch auf Rückmeldung vom Pop-up (>15s)',
+        {
+          origin: env.origin,
+          isInIframe: env.isInIframe,
+          hint: 'Falls das Pop-up bereits geschlossen oder blockiert wurde, öffne die App in einem neuen Tab.',
+        },
+      );
+    }, 15000);
+  }
+
   try {
     const cred = await signInWithPopup(auth, googleProvider);
+    setLastAuthError(null);
     debugLog.log('info', 'auth', 'Google-Anmeldung erfolgreich', {
       uid: cred.user.uid,
       emailVerified: cred.user.emailVerified,
@@ -166,13 +270,47 @@ export async function signInWithGoogle() {
     });
     return cred;
   } catch (error) {
-    const code =
-      typeof error === 'object' && error !== null && 'code' in error
-        ? String((error as { code?: unknown }).code)
-        : 'unknown';
+    const code = extractAuthErrorCode(error);
+    const message = error instanceof Error ? error.message : String(error);
+    setLastAuthError({ code, message });
     debugLog.log('error', 'auth', `Google-Anmeldung fehlgeschlagen (${code})`, {
       code,
-      message: error instanceof Error ? error.message : String(error),
+      message,
+      authDomain: firebaseConfig.authDomain,
+      origin: env.origin,
+      hostname: env.hostname,
+      isInIframe: env.isInIframe,
+      cookiesEnabled: env.cookiesEnabled,
+      localStorageAvailable: env.localStorageAvailable,
+      sessionStorageAvailable: env.sessionStorageAvailable,
+    });
+    throw error;
+  } finally {
+    if (stallTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(stallTimer);
+    }
+  }
+}
+
+export async function signInWithGoogleRedirect() {
+  const env = collectAuthEnvironment();
+  setLastAuthError(null);
+  debugLog.log('info', 'auth', 'Google-Weiterleitungsanmeldung gestartet (signInWithRedirect)', {
+    authDomain: firebaseConfig.authDomain,
+    origin: env.origin,
+    isInIframe: env.isInIframe,
+  });
+  try {
+    await signInWithRedirect(auth, googleProvider);
+  } catch (error) {
+    const code = extractAuthErrorCode(error);
+    const message = error instanceof Error ? error.message : String(error);
+    setLastAuthError({ code, message });
+    debugLog.log('error', 'auth', `Weiterleitungsanmeldung fehlgeschlagen (${code})`, {
+      code,
+      message,
+      origin: env.origin,
+      isInIframe: env.isInIframe,
     });
     throw error;
   }
@@ -183,10 +321,13 @@ export async function signOutUser() {
     uid: auth.currentUser?.uid ?? null,
   });
   await signOut(auth);
+  setLastAuthError(null);
   debugLog.log('info', 'auth', 'Benutzer erfolgreich abgemeldet');
 }
 
-export async function testConnection(source: 'startup' | 'manual' = 'startup'): Promise<FirestoreConnectionStatus> {
+export async function testConnection(
+  source: 'startup' | 'manual' = 'startup',
+): Promise<FirestoreConnectionStatus> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     setConnectionStatus('offline');
     debugLog.log('warn', 'network', 'Verbindungstest übersprungen: Browser ist offline', {
@@ -265,4 +406,5 @@ export async function testConnection(source: 'startup' | 'manual' = 'startup'): 
   return currentConnectionStatus;
 }
 
+void checkPendingRedirectSignIn();
 void testConnection('startup');

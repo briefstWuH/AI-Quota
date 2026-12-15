@@ -6,12 +6,16 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  ExternalLink,
+  LogIn,
   RefreshCw,
   Search,
   Trash2,
 } from 'lucide-react';
 import {
+  AuthErrorSummary,
   FirestoreConnectionStatus,
+  authEnvironment,
   firebaseRuntimeConfig,
 } from '../firebase';
 import {
@@ -31,20 +35,26 @@ import {
 interface DebugTabProps {
   entries: DebugEntry[];
   user: User | null;
+  authBusy: boolean;
+  lastAuthError: AuthErrorSummary | null;
   online: boolean;
   connectionStatus: FirestoreConnectionStatus;
   testingConnection: boolean;
   onTestConnection: () => void;
+  onTestGoogleSignIn: () => void;
   onClearLogs: () => void;
 }
 
 export function DebugTab({
   entries,
   user,
+  authBusy,
+  lastAuthError,
   online,
   connectionStatus,
   testingConnection,
   onTestConnection,
+  onTestGoogleSignIn,
   onClearLogs,
 }: DebugTabProps) {
   const [filter, setFilter] = useState<DebugFilterState>({
@@ -82,9 +92,17 @@ export function DebugTab({
       projectId: firebaseRuntimeConfig.projectId,
       firestoreDatabaseId: firebaseRuntimeConfig.firestoreDatabaseId,
       authDomain: firebaseRuntimeConfig.authDomain,
+      origin: authEnvironment.origin,
+      hostname: authEnvironment.hostname,
+      isInIframe: authEnvironment.isInIframe,
+      cookiesEnabled: authEnvironment.cookiesEnabled,
+      localStorageAvailable: authEnvironment.localStorageAvailable,
+      sessionStorageAvailable: authEnvironment.sessionStorageAvailable,
+      indexedDbAvailable: authEnvironment.indexedDbAvailable,
       userSignedIn: Boolean(user),
       userId: user?.uid ?? null,
       emailVerified: user?.emailVerified ?? null,
+      lastAuthError,
     };
     const json = buildDebugExportJson(filteredEntries, snapshot);
     try {
@@ -149,26 +167,36 @@ export function DebugTab({
 
         <div className="p-5">
           <p className="text-xs font-medium text-slate-500">Firebase-Konfiguration</p>
-          <p className="mt-1.5 text-sm font-bold font-mono text-slate-950 truncate" title={firebaseRuntimeConfig.projectId}>
+          <p
+            className="mt-1.5 text-sm font-bold font-mono text-slate-950 truncate"
+            title={firebaseRuntimeConfig.projectId}
+          >
             {firebaseRuntimeConfig.projectId}
           </p>
           <p
             className="mt-1 text-xs text-slate-600 font-mono truncate"
-            title={firebaseRuntimeConfig.firestoreDatabaseId}
+            title={`${authEnvironment.hostname} · ${firebaseRuntimeConfig.firestoreDatabaseId}`}
           >
-            DB: {firebaseRuntimeConfig.firestoreDatabaseId}
+            Host: {authEnvironment.hostname} · {authEnvironment.isInIframe ? 'Iframe' : 'Top-Tab'}
           </p>
         </div>
 
         <div className="p-5">
           <p className="text-xs font-medium text-slate-500">Google-Authentifizierung</p>
           <p className="mt-1.5 text-sm font-bold text-slate-950">
-            {user ? 'Angemeldet' : 'Nicht angemeldet'}
+            {user ? 'Angemeldet' : lastAuthError ? 'Anmeldung fehlgeschlagen' : 'Nicht angemeldet'}
           </p>
-          <p className="mt-1 text-xs text-slate-600 font-mono truncate">
+          <p
+            className={`mt-1 text-xs font-mono truncate ${
+              lastAuthError && !user ? 'text-red-700 font-semibold' : 'text-slate-600'
+            }`}
+            title={lastAuthError?.message ?? undefined}
+          >
             {user
               ? `UID: ${user.uid.slice(0, 14)}… · Verifiziert: ${user.emailVerified ? 'Ja' : 'Nein'}`
-              : 'Lokale Vorschau aktiv'}
+              : lastAuthError
+                ? lastAuthError.code
+                : `Cookies: ${authEnvironment.cookiesEnabled ? 'An' : 'Aus'} · Storage: ${authEnvironment.localStorageAvailable ? 'OK' : 'Blockiert'}`}
           </p>
         </div>
 
@@ -212,6 +240,18 @@ export function DebugTab({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {!user && (
+              <button
+                type="button"
+                onClick={onTestGoogleSignIn}
+                disabled={authBusy}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+              >
+                <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{authBusy ? 'Anmeldung läuft…' : 'Google-Login testen'}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onTestConnection}
@@ -224,6 +264,18 @@ export function DebugTab({
               />
               <span>{testingConnection ? 'Teste…' : 'Verbindung testen'}</span>
             </button>
+
+            {authEnvironment.isInIframe && typeof window !== 'undefined' && (
+              <a
+                href={window.location.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 hover:text-slate-950 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+              >
+                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>In neuem Tab öffnen</span>
+              </a>
+            )}
 
             <button
               type="button"

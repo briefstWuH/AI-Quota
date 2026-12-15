@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { User, onAuthStateChanged } from 'firebase/auth';
-import { Cloud, CloudOff, RotateCcw } from 'lucide-react';
+import { Cloud, CloudOff, ExternalLink, RotateCcw } from 'lucide-react';
 import {
+  AuthErrorSummary,
   FirestoreConnectionStatus,
   auth,
+  authEnvironment,
   getConnectionStatus,
+  getLastAuthError,
   signInWithGoogle,
+  signInWithGoogleRedirect,
   signOutUser,
   subscribeConnectionStatus,
+  subscribeLastAuthError,
   testConnection,
 } from './firebase';
 import {
@@ -27,6 +32,7 @@ import {
   sanitizeQuotaTrack,
   updateTrackField,
 } from './utils/quotaLogic';
+import { FormattedAuthError, formatAuthErrorDe } from './utils/authDiagnostics';
 import { DebugEntry, debugLog } from './utils/debugLog';
 import { TopBar } from './components/TopBar';
 import { WarningBanner } from './components/WarningBanner';
@@ -62,7 +68,10 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<FormattedAuthError | null>(null);
+  const [lastAuthError, setLastAuthError] = useState<AuthErrorSummary | null>(() =>
+    getLastAuthError(),
+  );
   const [syncLoading, setSyncLoading] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncRetryCount, setSyncRetryCount] = useState(0);
@@ -100,10 +109,11 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Subscribe to debug log, connection status, and browser online/offline state
+  // Subscribe to debug log, connection status, last auth error, and browser online/offline state
   useEffect(() => {
     const unsubLogs = debugLog.subscribe(setDebugEntries);
     const unsubConn = subscribeConnectionStatus(setConnectionStatus);
+    const unsubAuthErr = subscribeLastAuthError(setLastAuthError);
     const handleOnline = () => setIsOnline(true);
     const handleOffline = () => setIsOnline(false);
     window.addEventListener('online', handleOnline);
@@ -111,6 +121,7 @@ export default function App() {
     return () => {
       unsubLogs();
       unsubConn();
+      unsubAuthErr();
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
@@ -305,13 +316,19 @@ export default function App() {
     try {
       await signInWithGoogle();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (!msg.includes('popup-closed-by-user')) {
-        setAuthError(
-          'Anmeldung mit Google konnte nicht abgeschlossen werden. Bitte erlaube Pop-ups für diese Seite und versuche es erneut.',
-        );
-      }
+      setAuthError(formatAuthErrorDe(err, authEnvironment));
     } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignInRedirect = async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await signInWithGoogleRedirect();
+    } catch (err) {
+      setAuthError(formatAuthErrorDe(err, authEnvironment));
       setAuthBusy(false);
     }
   };
@@ -321,8 +338,8 @@ export default function App() {
     setAuthError(null);
     try {
       await signOutUser();
-    } catch {
-      setAuthError('Abmeldung fehlgeschlagen. Bitte erneut versuchen.');
+    } catch (err) {
+      setAuthError(formatAuthErrorDe(err, authEnvironment));
     } finally {
       setAuthBusy(false);
     }
@@ -336,7 +353,7 @@ export default function App() {
         permission = await Notification.requestPermission();
       }
       if (permission !== 'granted') {
-        setAuthError(
+        setSyncError(
           'Browser-Benachrichtigungen wurden nicht erlaubt. Du kannst sie in den Browser-Einstellungen freigeben.',
         );
         return;
@@ -433,7 +450,18 @@ export default function App() {
               ) : (
                 <div className="flex items-center gap-2">
                   <CloudOff className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
-                  <span>Lokale Vorschau — mit Google anmelden für Cloud-Sync</span>
+                  <span>
+                    Lokale Vorschau —{' '}
+                    <button
+                      type="button"
+                      onClick={handleSignIn}
+                      disabled={authBusy}
+                      className="font-semibold text-slate-900 underline underline-offset-2 hover:text-blue-700 cursor-pointer disabled:opacity-50"
+                    >
+                      mit Google anmelden
+                    </button>{' '}
+                    für Cloud-Sync
+                  </span>
                 </div>
               )}
             </div>
@@ -489,16 +517,43 @@ export default function App() {
         {(authError || syncError) && (
           <div
             role="alert"
-            className="bg-red-50 border border-red-200 rounded-xl px-5 py-3.5 text-sm text-red-800 flex flex-wrap items-center justify-between gap-3"
+            className="bg-red-50 border border-red-200 rounded-xl px-5 py-3.5 text-sm text-red-900 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3"
           >
-            <span>
-              {authError ||
-                (syncError &&
-                (syncError.includes('offline') || syncError.includes('unavailable'))
-                  ? 'Cloud Firestore ist aktuell nicht erreichbar. Deine Werte bleiben lokal erhalten — bitte Internetverbindung oder Proxy prüfen.'
-                  : 'Synchronisierungsfehler mit dem Google-Konto aufgetreten.')}
-            </span>
-            <div className="flex items-center gap-3 shrink-0">
+            <div className="space-y-0.5 min-w-0">
+              <p className="font-medium">
+                {authError
+                  ? authError.userMessage
+                  : syncError &&
+                      (syncError.includes('offline') || syncError.includes('unavailable'))
+                    ? 'Cloud Firestore ist aktuell nicht erreichbar. Deine Werte bleiben lokal erhalten — bitte Internetverbindung oder Proxy prüfen.'
+                    : syncError || 'Synchronisierungsfehler mit dem Google-Konto aufgetreten.'}
+              </p>
+              {authError?.hint && (
+                <p className="text-xs text-red-800">{authError.hint}</p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-3 shrink-0">
+              {authError?.suggestNewTab && typeof window !== 'undefined' && (
+                <a
+                  href={window.location.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-red-800 hover:bg-red-900 rounded-md transition-colors whitespace-nowrap"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>In neuem Tab öffnen</span>
+                </a>
+              )}
+              {authError?.suggestRedirectFallback && (
+                <button
+                  type="button"
+                  onClick={handleSignInRedirect}
+                  disabled={authBusy}
+                  className="px-3 py-1.5 text-xs font-semibold text-white bg-red-800 hover:bg-red-900 rounded-md transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                >
+                  Per Weiterleitung anmelden
+                </button>
+              )}
               {syncError && uid && (
                 <button
                   type="button"
@@ -506,7 +561,7 @@ export default function App() {
                     setSyncError(null);
                     setSyncRetryCount((c) => c + 1);
                   }}
-                  className="px-3 py-1 text-xs font-semibold text-white bg-red-800 hover:bg-red-900 rounded-md transition-colors cursor-pointer"
+                  className="px-3 py-1.5 text-xs font-semibold text-white bg-red-800 hover:bg-red-900 rounded-md transition-colors cursor-pointer whitespace-nowrap"
                 >
                   Erneut verbinden
                 </button>
@@ -514,7 +569,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab('debug')}
-                className="text-xs font-semibold text-red-900 underline cursor-pointer"
+                className="text-xs font-semibold text-red-900 underline cursor-pointer whitespace-nowrap"
               >
                 Debugging öffnen
               </button>
@@ -524,7 +579,7 @@ export default function App() {
                   setAuthError(null);
                   setSyncError(null);
                 }}
-                className="text-xs font-semibold text-red-900 underline cursor-pointer"
+                className="text-xs font-semibold text-red-900 underline cursor-pointer whitespace-nowrap"
               >
                 Schließen
               </button>
@@ -631,10 +686,13 @@ export default function App() {
             <DebugTab
               entries={debugEntries}
               user={user}
+              authBusy={authBusy}
+              lastAuthError={lastAuthError}
               online={isOnline}
               connectionStatus={connectionStatus}
               testingConnection={testingConnection}
               onTestConnection={handleManualConnectionTest}
+              onTestGoogleSignIn={handleSignIn}
               onClearLogs={handleClearDebugLogs}
             />
           </div>
