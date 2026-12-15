@@ -39,6 +39,12 @@ export const firebaseRuntimeConfig = {
   transport: 'experimentalForceLongPolling (memoryLocalCache)',
 } as const;
 
+export const authorizedAppUrl: string =
+  (typeof import.meta !== 'undefined' &&
+    typeof import.meta.env?.VITE_APP_URL === 'string' &&
+    import.meta.env.VITE_APP_URL.trim()) ||
+  '';
+
 export const authEnvironment: AuthEnvironmentInfo = collectAuthEnvironment();
 
 const app = initializeApp(firebaseConfig);
@@ -78,20 +84,49 @@ debugLog.log('info', 'auth', 'Auth-Umgebung geprüft', {
   origin: authEnvironment.origin,
   hostname: authEnvironment.hostname,
   isInIframe: authEnvironment.isInIframe,
+  isAndroidWebView: authEnvironment.isAndroidWebView,
   cookiesEnabled: authEnvironment.cookiesEnabled,
   localStorageAvailable: authEnvironment.localStorageAvailable,
   sessionStorageAvailable: authEnvironment.sessionStorageAvailable,
   indexedDbAvailable: authEnvironment.indexedDbAvailable,
 });
 
+const LAST_AUTH_ERROR_KEY = 'kontingent_monitor_last_auth_error_v1';
+
+function loadPersistedAuthError(): AuthErrorSummary | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(LAST_AUTH_ERROR_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AuthErrorSummary>;
+    if (typeof parsed.code === 'string' && typeof parsed.message === 'string') {
+      return { code: parsed.code, message: parsed.message };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 let currentConnectionStatus: FirestoreConnectionStatus = 'checking';
 const connectionListeners = new Set<(status: FirestoreConnectionStatus) => void>();
 
-let lastAuthError: AuthErrorSummary | null = null;
+let lastAuthError: AuthErrorSummary | null = loadPersistedAuthError();
 const authErrorListeners = new Set<(err: AuthErrorSummary | null) => void>();
 
 function setLastAuthError(err: AuthErrorSummary | null) {
   lastAuthError = err;
+  if (typeof window !== 'undefined') {
+    try {
+      if (err) {
+        window.sessionStorage.setItem(LAST_AUTH_ERROR_KEY, JSON.stringify(err));
+      } else {
+        window.sessionStorage.removeItem(LAST_AUTH_ERROR_KEY);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
   for (const listener of authErrorListeners) {
     listener(err);
   }

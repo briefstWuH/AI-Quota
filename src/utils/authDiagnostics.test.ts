@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extractAuthErrorCode, formatAuthErrorDe } from './authDiagnostics';
+import {
+  extractAuthErrorCode,
+  formatAuthErrorDe,
+  isAndroidWebViewHost,
+} from './authDiagnostics';
 
 test('extractAuthErrorCode reads Firebase error code property or message fallback', () => {
   assert.equal(extractAuthErrorCode({ code: 'auth/popup-blocked' }), 'auth/popup-blocked');
@@ -20,6 +24,20 @@ test('formatAuthErrorDe returns exact domain error for auth/unauthorized-domain'
   assert.match(formatted.userMessage, /localhost/);
   assert.match(formatted.userMessage, /auth\/unauthorized-domain/);
   assert.equal(formatted.suggestNewTab, false);
+  assert.equal(formatted.suggestExternalBrowser, true);
+});
+
+test('isAndroidWebViewHost and formatAuthErrorDe detect Android WebView asset origin', () => {
+  assert.equal(isAndroidWebViewHost('appassets.androidplatform.net'), true);
+  assert.equal(isAndroidWebViewHost('ais-dev-example.run.app'), false);
+
+  const formatted = formatAuthErrorDe(
+    { code: 'auth/unauthorized-domain', message: 'Domain not authorized' },
+    { hostname: 'appassets.androidplatform.net', isInIframe: false },
+  );
+  assert.equal(formatted.suggestExternalBrowser, true);
+  assert.match(formatted.userMessage, /Android-App-WebView/);
+  assert.match(formatted.hint, /Chrome/);
 });
 
 test('formatAuthErrorDe suggests opening a new tab when popup fails inside an iframe', () => {

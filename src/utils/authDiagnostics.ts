@@ -2,6 +2,7 @@ export interface AuthEnvironmentInfo {
   origin: string;
   hostname: string;
   isInIframe: boolean;
+  isAndroidWebView: boolean;
   cookiesEnabled: boolean;
   localStorageAvailable: boolean;
   sessionStorageAvailable: boolean;
@@ -14,7 +15,16 @@ export interface FormattedAuthError {
   userMessage: string;
   hint: string;
   suggestNewTab: boolean;
+  suggestExternalBrowser: boolean;
   suggestRedirectFallback: boolean;
+}
+
+export function isAndroidWebViewHost(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase();
+  return (
+    normalized === 'appassets.androidplatform.net' ||
+    normalized.endsWith('.androidplatform.net')
+  );
 }
 
 export function extractAuthErrorCode(error: unknown): string {
@@ -35,6 +45,7 @@ export function collectAuthEnvironment(): AuthEnvironmentInfo {
       origin: 'server',
       hostname: 'server',
       isInIframe: false,
+      isAndroidWebView: false,
       cookiesEnabled: false,
       localStorageAvailable: false,
       sessionStorageAvailable: false,
@@ -75,10 +86,13 @@ export function collectAuthEnvironment(): AuthEnvironmentInfo {
     sessionStorageAvailable = false;
   }
 
+  const hostname = window.location.hostname;
+
   return {
     origin: window.location.origin,
-    hostname: window.location.hostname,
+    hostname,
     isInIframe,
+    isAndroidWebView: isAndroidWebViewHost(hostname),
     cookiesEnabled: typeof navigator !== 'undefined' ? Boolean(navigator.cookieEnabled) : false,
     localStorageAvailable,
     sessionStorageAvailable,
@@ -88,10 +102,25 @@ export function collectAuthEnvironment(): AuthEnvironmentInfo {
 
 export function formatAuthErrorDe(
   error: unknown,
-  env: Pick<AuthEnvironmentInfo, 'hostname' | 'isInIframe'>,
+  env: Pick<AuthEnvironmentInfo, 'hostname' | 'isInIframe'> & {
+    isAndroidWebView?: boolean;
+  },
 ): FormattedAuthError {
   const code = extractAuthErrorCode(error);
   const rawMessage = error instanceof Error ? error.message : String(error ?? '');
+  const isWebView = env.isAndroidWebView ?? isAndroidWebViewHost(env.hostname);
+
+  if (isWebView && (code === 'auth/unauthorized-domain' || code === 'auth/network-request-failed' || code === 'auth/popup-blocked' || code === 'auth/popup-closed-by-user')) {
+    return {
+      code,
+      rawMessage,
+      userMessage: `Google-Login ist in der Android-App-WebView (${env.hostname}) nicht möglich (${code}).`,
+      hint: 'Die interne WebView-Domain ist nicht für Google OAuth freigegeben und Google blockiert Logins in eingebetteten WebViews. Öffne die App direkt in Chrome oder einem normalen Browser.',
+      suggestNewTab: false,
+      suggestExternalBrowser: true,
+      suggestRedirectFallback: false,
+    };
+  }
 
   switch (code) {
     case 'auth/popup-blocked':
@@ -103,6 +132,7 @@ export function formatAuthErrorDe(
           ? 'Erlaube Pop-ups für diese Vorschau oder öffne die App in einem neuen Browser-Tab.'
           : 'Erlaube Pop-ups für diese Seite oder nutze die Weiterleitungs-Anmeldung.',
         suggestNewTab: env.isInIframe,
+        suggestExternalBrowser: false,
         suggestRedirectFallback: !env.isInIframe,
       };
 
@@ -115,6 +145,7 @@ export function formatAuthErrorDe(
           ? 'Falls du das Fenster nicht selbst geschlossen hast, blockiert dein Browser ggf. Pop-ups oder Drittanbieter-Cookies im Vorschau-Iframe — öffne die App am besten in einem neuen Tab.'
           : 'Bitte schließe das Google-Fenster erst, nachdem die Anmeldung bestätigt wurde.',
         suggestNewTab: env.isInIframe,
+        suggestExternalBrowser: false,
         suggestRedirectFallback: !env.isInIframe,
       };
 
@@ -125,6 +156,7 @@ export function formatAuthErrorDe(
         userMessage: `Vorheriger Anmeldeversuch wurde durch ein neues Pop-up abgebrochen (${code}).`,
         hint: 'Bitte warte kurz und klicke dann einmalig auf „Mit Google anmelden“.',
         suggestNewTab: env.isInIframe,
+        suggestExternalBrowser: false,
         suggestRedirectFallback: false,
       };
 
@@ -133,8 +165,9 @@ export function formatAuthErrorDe(
         code,
         rawMessage,
         userMessage: `Die aktuelle Domain „${env.hostname}“ ist in Firebase Auth nicht für Google-Login freigegeben (${code}).`,
-        hint: 'Öffne die App über die freigegebene AI-Studio-URL oder ergänze die Domain in der Firebase Console unter Authentication → Settings → Authorized domains.',
+        hint: 'Öffne die App über die freigegebene Web-URL im Browser oder ergänze die Domain in der Firebase Console unter Authentication → Settings → Authorized domains.',
         suggestNewTab: false,
+        suggestExternalBrowser: true,
         suggestRedirectFallback: false,
       };
 
@@ -145,6 +178,7 @@ export function formatAuthErrorDe(
         userMessage: `Google-Anmeldung ist im Firebase-Projekt aktuell nicht aktiviert (${code}).`,
         hint: 'Aktiviere den Anbieter „Google“ in der Firebase Console unter Authentication → Sign-in method.',
         suggestNewTab: false,
+        suggestExternalBrowser: false,
         suggestRedirectFallback: false,
       };
 
@@ -158,6 +192,7 @@ export function formatAuthErrorDe(
           ? 'Öffne die App direkt in einem neuen Browser-Tab, damit Browser-Datenschutzfilter die Google-Anmeldung im Iframe nicht blockieren.'
           : 'Aktiviere Cookies und Web-Speicher für diese Seite und versuche es erneut.',
         suggestNewTab: env.isInIframe,
+        suggestExternalBrowser: false,
         suggestRedirectFallback: false,
       };
 
@@ -168,6 +203,7 @@ export function formatAuthErrorDe(
         userMessage: `Netzwerkfehler bei der Verbindung zu Google/Firebase Auth (${code}).`,
         hint: 'Prüfe Internetverbindung, Adblocker oder Firewall-Regeln für googleapis.com und firebaseapp.com.',
         suggestNewTab: false,
+        suggestExternalBrowser: false,
         suggestRedirectFallback: false,
       };
 
@@ -180,6 +216,7 @@ export function formatAuthErrorDe(
           ? 'Öffne die App in einem eigenen Browser-Tab und melde dich dort mit Google an.'
           : 'Nutze stattdessen die Weiterleitungs-Anmeldung.',
         suggestNewTab: env.isInIframe,
+        suggestExternalBrowser: false,
         suggestRedirectFallback: !env.isInIframe,
       };
 
@@ -192,6 +229,7 @@ export function formatAuthErrorDe(
           ? 'Öffne die App in einem neuen Tab oder prüfe die genauen Details im Debugging-Tab.'
           : 'Prüfe die genauen Fehlerdetails im Debugging-Tab und versuche es erneut.',
         suggestNewTab: env.isInIframe,
+        suggestExternalBrowser: false,
         suggestRedirectFallback: !env.isInIframe,
       };
   }

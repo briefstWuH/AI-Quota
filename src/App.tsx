@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { User, onAuthStateChanged } from 'firebase/auth';
-import { Cloud, CloudOff, ExternalLink, RotateCcw } from 'lucide-react';
+import { Check, Cloud, CloudOff, Copy, ExternalLink, RotateCcw } from 'lucide-react';
 import {
   AuthErrorSummary,
   FirestoreConnectionStatus,
   auth,
   authEnvironment,
+  authorizedAppUrl,
   getConnectionStatus,
   getLastAuthError,
   signInWithGoogle,
@@ -83,6 +84,7 @@ export default function App() {
   const [connectionStatus, setConnectionStatus] =
     useState<FirestoreConnectionStatus>(() => getConnectionStatus());
   const [testingConnection, setTestingConnection] = useState(false);
+  const [copiedAppUrl, setCopiedAppUrl] = useState(false);
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
@@ -322,6 +324,17 @@ export default function App() {
     }
   };
 
+  const handleCopyAppUrl = async () => {
+    if (!authorizedAppUrl) return;
+    try {
+      await navigator.clipboard.writeText(authorizedAppUrl);
+      setCopiedAppUrl(true);
+      window.setTimeout(() => setCopiedAppUrl(false), 2000);
+    } catch {
+      // Ignore clipboard failures in restricted WebViews
+    }
+  };
+
   const handleSignInRedirect = async () => {
     setAuthBusy(true);
     setAuthError(null);
@@ -533,6 +546,31 @@ export default function App() {
               )}
             </div>
             <div className="flex flex-wrap items-center gap-3 shrink-0">
+              {authError?.suggestExternalBrowser && authorizedAppUrl && (
+                <>
+                  <a
+                    href={authorizedAppUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-red-800 hover:bg-red-900 rounded-md transition-colors whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Im Browser öffnen</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={handleCopyAppUrl}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-red-900 bg-white border border-red-300 hover:bg-red-100/60 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {copiedAppUrl ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    <span>{copiedAppUrl ? 'Web-URL kopiert' : 'Web-URL kopieren'}</span>
+                  </button>
+                </>
+              )}
               {authError?.suggestNewTab && typeof window !== 'undefined' && (
                 <a
                   href={window.location.href}
