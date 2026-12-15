@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { User, onAuthStateChanged } from 'firebase/auth';
 import { Cloud, CloudOff, RotateCcw } from 'lucide-react';
-import { auth, signInWithGoogle, signOutUser } from './firebase';
+import {
+  FirestoreConnectionStatus,
+  auth,
+  getConnectionStatus,
+  signInWithGoogle,
+  signOutUser,
+  subscribeConnectionStatus,
+  testConnection,
+} from './firebase';
 import {
   ensureUserWorkspace,
   saveBrowserAlertPreference,
@@ -19,11 +27,15 @@ import {
   sanitizeQuotaTrack,
   updateTrackField,
 } from './utils/quotaLogic';
+import { DebugEntry, debugLog } from './utils/debugLog';
 import { TopBar } from './components/TopBar';
 import { WarningBanner } from './components/WarningBanner';
 import { SummaryStrip } from './components/SummaryStrip';
 import { QuotaTrackCard } from './components/QuotaTrackCard';
 import { ResetScheduleTable } from './components/ResetScheduleTable';
+import { DebugTab } from './components/DebugTab';
+
+type WorkspaceTab = 'quotas' | 'debug';
 
 const LOCAL_STORAGE_KEY = 'kontingent_monitor_local_v1';
 
@@ -55,6 +67,17 @@ export default function App() {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncRetryCount, setSyncRetryCount] = useState(0);
 
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('quotas');
+  const [debugEntries, setDebugEntries] = useState<DebugEntry[]>(() =>
+    debugLog.getEntries(),
+  );
+  const [connectionStatus, setConnectionStatus] =
+    useState<FirestoreConnectionStatus>(() => getConnectionStatus());
+  const [testingConnection, setTestingConnection] = useState(false);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
+  );
+
   const [tracks, setTracks] = useState<Record<TrackId, QuotaTrack>>(() => loadLocalTracks());
   const [browserAlertsEnabled, setBrowserAlertsEnabled] = useState(false);
   const [scheduleFilter, setScheduleFilter] = useState<ScheduleFilter>('all');
@@ -77,11 +100,41 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, []);
 
+  // Subscribe to debug log, connection status, and browser online/offline state
+  useEffect(() => {
+    const unsubLogs = debugLog.subscribe(setDebugEntries);
+    const unsubConn = subscribeConnectionStatus(setConnectionStatus);
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      unsubLogs();
+      unsubConn();
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
   // Auth listener
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       setAuthReady(true);
+      debugLog.log(
+        'info',
+        'auth',
+        firebaseUser
+          ? 'Auth-Status: Google-Konto aktiv'
+          : 'Auth-Status: Nicht angemeldet (lokale Vorschau)',
+        firebaseUser
+          ? {
+              uid: firebaseUser.uid,
+              emailVerified: firebaseUser.emailVerified,
+              providers: firebaseUser.providerData.map((p) => p.providerId),
+            }
+          : undefined,
+      );
       if (!firebaseUser) {
         setSyncLoading(false);
         setSyncError(null);
@@ -200,10 +253,29 @@ export default function App() {
     ) => {
       const nextMap = updateTrackField(tracksRef.current, trackId, patch, Date.now());
       setTracks(nextMap);
+      debugLog.log('debug', 'quota', `Kontingent aktualisiert (${trackId})`, {
+        trackId,
+        changedFields: Object.keys(patch),
+        patch,
+        syncMode: uid ? (immediate ? 'firestore-immediate' : 'firestore-debounced') : 'localStorage',
+      });
       persistTrack(nextMap[trackId], immediate);
     },
-    [persistTrack],
+    [persistTrack, uid],
   );
+
+  const handleManualConnectionTest = async () => {
+    setTestingConnection(true);
+    try {
+      await testConnection('manual');
+    } finally {
+      setTestingConnection(false);
+    }
+  };
+
+  const handleClearDebugLogs = () => {
+    debugLog.clear();
+  };
 
   const handleQuickReset = useCallback(
     (trackId: TrackId, windowKey: WindowKey) => {
@@ -318,6 +390,11 @@ export default function App() {
     lastNotifiedWarningsRef.current = currentIds;
   }, [activeWarnings, browserAlertsEnabled, notificationsSupported]);
 
+  const debugErrorCount = useMemo(
+    () => debugEntries.filter((e) => e.level === 'error').length,
+    [debugEntries],
+  );
+
   return (
     <div id="top" className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
       <TopBar
@@ -326,37 +403,85 @@ export default function App() {
         authBusy={authBusy}
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
+        onNavigateQuotas={() => setActiveTab('quotas')}
       />
 
       <main className="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
-        {/* Page Heading + Account Sync Context */}
-        <section className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
-          <div className="max-w-2xl">
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-950 text-balance">
-              KI-Kontingente auf einen Blick
-            </h1>
-            <p className="mt-1.5 text-sm sm:text-base text-slate-600">
-              Claude, Codex sowie Antigravity getrennt nach Gemini und Claude — mit
-              individuellen 5-Stunden- und 7-Tage-Warnschwellen und exakten Reset-Countdowns.
-            </p>
+        {/* Page Heading + Workspace Tabs + Account Sync Context */}
+        <section className="space-y-5">
+          <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
+            <div className="max-w-2xl">
+              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-950 text-balance">
+                KI-Kontingente auf einen Blick
+              </h1>
+              <p className="mt-1.5 text-sm sm:text-base text-slate-600">
+                Claude, Codex sowie Antigravity getrennt nach Gemini und Claude — mit
+                individuellen 5-Stunden- und 7-Tage-Warnschwellen und exakten Reset-Countdowns.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-3 text-xs text-slate-600 shrink-0">
+              {user ? (
+                <div className="flex items-center gap-2">
+                  <Cloud className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
+                  <span>
+                    {syncLoading
+                      ? 'Synchronisiere mit Google-Konto…'
+                      : `Synchronisiert über ${user.email}`}
+                  </span>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <CloudOff className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+                  <span>Lokale Vorschau — mit Google anmelden für Cloud-Sync</span>
+                </div>
+              )}
+            </div>
           </div>
 
-          <div className="flex items-center gap-3 text-xs text-slate-600 shrink-0">
-            {user ? (
-              <div className="flex items-center gap-2">
-                <Cloud className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
-                <span>
-                  {syncLoading
-                    ? 'Synchronisiere mit Google-Konto…'
-                    : `Synchronisiert über ${user.email}`}
+          {/* Primary Workspace Tab Bar (Kontingente | Debugging) */}
+          <div className="border-b border-slate-200 flex items-center justify-between gap-4">
+            <div role="tablist" aria-label="Ansichten" className="flex items-center gap-6">
+              <button
+                type="button"
+                role="tab"
+                id="tab-quotas"
+                aria-selected={activeTab === 'quotas'}
+                aria-controls="panel-quotas"
+                onClick={() => setActiveTab('quotas')}
+                className={`pb-3 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
+                  activeTab === 'quotas'
+                    ? 'border-slate-950 text-slate-950'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Kontingente
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                id="tab-debug"
+                aria-selected={activeTab === 'debug'}
+                aria-controls="panel-debug"
+                onClick={() => setActiveTab('debug')}
+                className={`pb-3 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
+                  activeTab === 'debug'
+                    ? 'border-slate-950 text-slate-950'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <span>Debugging</span>
+                <span className="text-xs font-mono tabular-nums text-slate-500">
+                  ({debugEntries.length})
                 </span>
-              </div>
-            ) : (
-              <div className="flex items-center gap-2">
-                <CloudOff className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
-                <span>Lokale Vorschau — mit Google anmelden für Cloud-Sync</span>
-              </div>
-            )}
+                {debugErrorCount > 0 && (
+                  <span className="text-xs font-mono tabular-nums font-semibold text-red-700">
+                    · {debugErrorCount} Fehler
+                  </span>
+                )}
+              </button>
+            </div>
           </div>
         </section>
 
@@ -388,6 +513,13 @@ export default function App() {
               )}
               <button
                 type="button"
+                onClick={() => setActiveTab('debug')}
+                className="text-xs font-semibold text-red-900 underline cursor-pointer"
+              >
+                Debugging öffnen
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setAuthError(null);
                   setSyncError(null);
@@ -400,92 +532,113 @@ export default function App() {
           </div>
         )}
 
-        {/* Active Warning Strip */}
-        <WarningBanner
-          warnings={activeWarnings}
-          nowMs={nowMs}
-          browserAlertsEnabled={browserAlertsEnabled}
-          notificationsSupported={notificationsSupported}
-          onToggleBrowserAlerts={handleToggleBrowserAlerts}
-        />
-
-        {/* Summary KPI Strip */}
-        <SummaryStrip summary={summary} nowMs={nowMs} />
-
-        {/* Section 1: Claude & Codex */}
-        <section id="kontingente" aria-labelledby="direct-providers-heading" className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1">
-            <h2
-              id="direct-providers-heading"
-              className="text-lg font-bold text-slate-950 tracking-tight"
-            >
-              Claude &amp; Codex
-            </h2>
-            <p className="text-xs text-slate-500">
-              Warnschwellen sind direkt pro 5-Stunden- und 7-Tage-Fenster einstellbar
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
-            <QuotaTrackCard
-              track={tracks.claude}
+        {activeTab === 'quotas' ? (
+          <div
+            id="panel-quotas"
+            role="tabpanel"
+            aria-labelledby="tab-quotas"
+            className="space-y-8"
+          >
+            {/* Active Warning Strip */}
+            <WarningBanner
+              warnings={activeWarnings}
               nowMs={nowMs}
-              onUpdateTrack={(patch, immediate) =>
-                handleUpdateTrack('claude', patch, immediate)
-              }
+              browserAlertsEnabled={browserAlertsEnabled}
+              notificationsSupported={notificationsSupported}
+              onToggleBrowserAlerts={handleToggleBrowserAlerts}
             />
-            <QuotaTrackCard
-              track={tracks.codex}
+
+            {/* Summary KPI Strip */}
+            <SummaryStrip summary={summary} nowMs={nowMs} />
+
+            {/* Section 1: Claude & Codex */}
+            <section id="kontingente" aria-labelledby="direct-providers-heading" className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1">
+                <h2
+                  id="direct-providers-heading"
+                  className="text-lg font-bold text-slate-950 tracking-tight"
+                >
+                  Claude &amp; Codex
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Warnschwellen sind direkt pro 5-Stunden- und 7-Tage-Fenster einstellbar
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+                <QuotaTrackCard
+                  track={tracks.claude}
+                  nowMs={nowMs}
+                  onUpdateTrack={(patch, immediate) =>
+                    handleUpdateTrack('claude', patch, immediate)
+                  }
+                />
+                <QuotaTrackCard
+                  track={tracks.codex}
+                  nowMs={nowMs}
+                  onUpdateTrack={(patch, immediate) =>
+                    handleUpdateTrack('codex', patch, immediate)
+                  }
+                />
+              </div>
+            </section>
+
+            {/* Section 2: Antigravity split into Gemini & Claude */}
+            <section id="antigravity" aria-labelledby="antigravity-heading" className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1">
+                <div>
+                  <h2
+                    id="antigravity-heading"
+                    className="text-lg font-bold text-slate-950 tracking-tight"
+                  >
+                    Antigravity Kontingent
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-500">
+                  Getrennte Überwachung für Antigravity Gemini und Antigravity Claude
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+                <QuotaTrackCard
+                  track={tracks.antigravity_gemini}
+                  nowMs={nowMs}
+                  onUpdateTrack={(patch, immediate) =>
+                    handleUpdateTrack('antigravity_gemini', patch, immediate)
+                  }
+                />
+                <QuotaTrackCard
+                  track={tracks.antigravity_claude}
+                  nowMs={nowMs}
+                  onUpdateTrack={(patch, immediate) =>
+                    handleUpdateTrack('antigravity_claude', patch, immediate)
+                  }
+                />
+              </div>
+            </section>
+
+            {/* Section 3: Chronological Reset Schedule */}
+            <ResetScheduleTable
+              snapshots={snapshots}
+              filter={scheduleFilter}
               nowMs={nowMs}
-              onUpdateTrack={(patch, immediate) =>
-                handleUpdateTrack('codex', patch, immediate)
-              }
+              onChangeFilter={setScheduleFilter}
+              onQuickReset={handleQuickReset}
             />
           </div>
-        </section>
-
-        {/* Section 2: Antigravity split into Gemini & Claude */}
-        <section id="antigravity" aria-labelledby="antigravity-heading" className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1">
-            <div>
-              <h2
-                id="antigravity-heading"
-                className="text-lg font-bold text-slate-950 tracking-tight"
-              >
-                Antigravity Kontingent
-              </h2>
-            </div>
-            <p className="text-xs text-slate-500">
-              Getrennte Überwachung für Antigravity Gemini und Antigravity Claude
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
-            <QuotaTrackCard
-              track={tracks.antigravity_gemini}
-              nowMs={nowMs}
-              onUpdateTrack={(patch, immediate) =>
-                handleUpdateTrack('antigravity_gemini', patch, immediate)
-              }
-            />
-            <QuotaTrackCard
-              track={tracks.antigravity_claude}
-              nowMs={nowMs}
-              onUpdateTrack={(patch, immediate) =>
-                handleUpdateTrack('antigravity_claude', patch, immediate)
-              }
+        ) : (
+          <div id="panel-debug" role="tabpanel" aria-labelledby="tab-debug">
+            <DebugTab
+              entries={debugEntries}
+              user={user}
+              online={isOnline}
+              connectionStatus={connectionStatus}
+              testingConnection={testingConnection}
+              onTestConnection={handleManualConnectionTest}
+              onClearLogs={handleClearDebugLogs}
             />
           </div>
-        </section>
-
-        {/* Section 3: Chronological Reset Schedule */}
-        <ResetScheduleTable
-          snapshots={snapshots}
-          filter={scheduleFilter}
-          nowMs={nowMs}
-          onChangeFilter={setScheduleFilter}
-          onQuickReset={handleQuickReset}
-        />
+        )}
       </main>
 
       {/* Quiet Footer */}

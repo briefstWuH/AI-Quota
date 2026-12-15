@@ -7,6 +7,7 @@ interface TopBarProps {
   authBusy: boolean;
   onSignIn: () => void;
   onSignOut: () => void;
+  onNavigateQuotas?: () => void;
 }
 
 function GoogleMark() {
@@ -38,6 +39,7 @@ export function TopBar({
   authBusy,
   onSignIn,
   onSignOut,
+  onNavigateQuotas,
 }: TopBarProps) {
   return (
     <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
@@ -45,6 +47,7 @@ export function TopBar({
         {/* Zone 1: Single text element wordmark */}
         <a
           href="#top"
+          onClick={onNavigateQuotas}
           className="text-base sm:text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 rounded"
         >
           Kontingent-Monitor
@@ -57,24 +60,28 @@ export function TopBar({
         >
           <a
             href="#uebersicht"
+            onClick={onNavigateQuotas}
             className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0"
           >
             Übersicht
           </a>
           <a
             href="#kontingente"
+            onClick={onNavigateQuotas}
             className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0"
           >
             Claude &amp; Codex
           </a>
           <a
             href="#antigravity"
+            onClick={onNavigateQuotas}
             className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0"
           >
             Antigravity
           </a>
           <a
             href="#reset-plan"
+            onClick={onNavigateQuotas}
             className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0"
           >
             Reset-Zeitplan

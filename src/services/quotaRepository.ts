@@ -16,6 +16,7 @@ import {
 import { OperationType, db, handleFirestoreError } from '../firebase';
 import { BLUEPRINT_LIMITS, QuotaTrack, TRACK_ORDER, TrackId } from '../types/quota';
 import { createDefaultTracks, sanitizeQuotaTrack } from '../utils/quotaLogic';
+import { debugLog } from '../utils/debugLog';
 
 function sanitizeDisplayName(user: User): string {
   const raw = (user.displayName || user.email?.split('@')[0] || 'Google-Konto').trim();
@@ -39,6 +40,13 @@ export async function ensureUserWorkspace(
   const uid = user.uid;
   const userPath = `users/${uid}`;
   const quotasPath = `users/${uid}/quotas`;
+  const startedAt = performance.now();
+
+  debugLog.log('debug', 'firestore', 'Prüfe Benutzer-Workspace in Firestore', {
+    userPath,
+    quotasPath,
+    emailVerified: user.emailVerified,
+  });
 
   let userSnap;
   try {
@@ -99,9 +107,20 @@ export async function ensureUserWorkspace(
 
     try {
       await batch.commit();
+      debugLog.log('info', 'firestore', 'Workspace initialisiert (Batch-Write)', {
+        createdProfile: !userSnap.exists(),
+        createdTracks: missingIds,
+        durationMs: Math.round(performance.now() - startedAt),
+      });
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, quotasPath);
     }
+  } else {
+    debugLog.log('info', 'firestore', 'Bestehender Workspace geladen', {
+      existingTrackCount: existingIds.size,
+      browserAlertsEnabled,
+      durationMs: Math.round(performance.now() - startedAt),
+    });
   }
 
   return { browserAlertsEnabled };
@@ -118,9 +137,21 @@ export function subscribeUserQuotas(
   const quotasPath = `users/${uid}/quotas`;
   const q = query(collection(db, quotasPath), where('ownerId', '==', uid), limit(10));
 
+  debugLog.log('debug', 'firestore', 'Echtzeit-Listener für Kontingente gestartet', {
+    path: quotasPath,
+    limit: 10,
+  });
+
   return onSnapshot(
     q,
     (snapshot) => {
+      debugLog.log('debug', 'firestore', `Snapshot empfangen (${snapshot.size} Dokumente)`, {
+        path: quotasPath,
+        docCount: snapshot.size,
+        fromCache: snapshot.metadata.fromCache,
+        hasPendingWrites: snapshot.metadata.hasPendingWrites,
+      });
+
       if (snapshot.empty) return;
       const now = Date.now();
       const base = createDefaultTracks(now);
@@ -166,6 +197,7 @@ export function subscribeUserQuotas(
 export async function saveQuotaTrack(uid: string, track: QuotaTrack): Promise<void> {
   const sanitized = sanitizeQuotaTrack(track, Date.now());
   const docPath = `users/${uid}/quotas/${sanitized.trackId}`;
+  const startedAt = performance.now();
   try {
     await updateDoc(doc(db, 'users', uid, 'quotas', sanitized.trackId), {
       planLabel: sanitized.planLabel,
@@ -178,6 +210,14 @@ export async function saveQuotaTrack(uid: string, track: QuotaTrack): Promise<vo
       alertEnabled7d: sanitized.alertEnabled7d,
       resetAt7d: sanitized.resetAt7d,
       updatedAt: serverTimestamp(),
+    });
+    debugLog.log('info', 'firestore', `Kontingent gespeichert (${sanitized.trackId})`, {
+      path: docPath,
+      durationMs: Math.round(performance.now() - startedAt),
+      remaining5h: sanitized.remaining5h,
+      warnThreshold5h: sanitized.warnThreshold5h,
+      remaining7d: sanitized.remaining7d,
+      warnThreshold7d: sanitized.warnThreshold7d,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, docPath);
@@ -192,10 +232,16 @@ export async function saveBrowserAlertPreference(
   enabled: boolean,
 ): Promise<void> {
   const userPath = `users/${uid}`;
+  const startedAt = performance.now();
   try {
     await updateDoc(doc(db, 'users', uid), {
       browserAlertsEnabled: Boolean(enabled),
       updatedAt: serverTimestamp(),
+    });
+    debugLog.log('info', 'firestore', 'Benachrichtigungs-Einstellung gespeichert', {
+      path: userPath,
+      browserAlertsEnabled: Boolean(enabled),
+      durationMs: Math.round(performance.now() - startedAt),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, userPath);
